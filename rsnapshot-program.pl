@@ -230,6 +230,112 @@ my %CONFIG_DIRECTIVE = (
 	verbose => \&_cfg_directive_verbose,
 );
 
+my @CMD_LINE_FLAG = (
+	[ c => sub { $config_file = shift; } ],
+	[ t => sub { $test = 1; $verbose = 3; } ],
+	[ q => sub { $verbose = 1; } ],
+	[ v => sub { $verbose = 3; } ],
+	[ V => sub { $verbose = 4; } ],
+	[ D => sub { $verbose = 5; } ],
+	[ x => sub { $one_fs = 1; } ],
+);
+my @BACKUP_OPT_DISABLED = qw(cmd_preexec cmd_postexec cmd_ssh cmd_rsync verbose loglevel);
+my %BACKUP_OPT_VALIDATE = (
+	one_fs => sub {
+		my ($value) = @_;
+		return Rsnapshot::Value::is_boolean($value) ? 1 : 0;
+	},
+	rsync_short_args => sub {
+		my ($value) = @_;
+		return 1 if 0 != Rsnapshot::Value::is_valid_rsync_short_args($value);
+		print_err("rsync_short_args \"$value\" not in correct format", 2);
+		return 0;
+	},
+	include_file => sub { return _backup_opt_check_file( 'include_file', $_[0] ) },
+	exclude_file => sub { return _backup_opt_check_file( 'exclude_file', $_[0] ) },
+);
+my %BACKUP_OPT_COERCE = (
+	include => sub {
+		my ( $value, $parsed, $state ) = @_;
+		$state->{include_args} = _append_arg( $state->{include_args}, "--include=$value" );
+		delete $parsed->{include};
+		return;
+	},
+	exclude => sub {
+		my ( $value, $parsed, $state ) = @_;
+		$state->{include_args} = _append_arg( $state->{include_args}, "--exclude=$value" );
+		delete $parsed->{exclude};
+		return;
+	},
+	include_file => sub {
+		my ( $value, $parsed, $state ) = @_;
+		$state->{include_file_args} = _append_arg( $state->{include_file_args}, "--include-from=$value" );
+		delete $parsed->{include_file};
+		return;
+	},
+	exclude_file => sub {
+		my ( $value, $parsed, $state ) = @_;
+		$state->{include_file_args} = _append_arg( $state->{include_file_args}, "--exclude-from=$value" );
+		delete $parsed->{exclude_file};
+		return;
+	},
+);
+my @RSYNC_POINT_OPTIONS = (
+	[
+		'rsync_short_args',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{short} = $value;
+		}
+	],
+	[
+		'extra_rsync_short_args',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{short} .= '-' if ( !$a->{short} );
+			$a->{short} .= substr $value, 1;
+		}
+	],
+	[
+		'rsync_long_args',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{long} = [ split_long_args_with_quotes( 'rsync_long_args (for a backup point)', $value ) ];
+		}
+	],
+	[
+		'extra_rsync_long_args',
+		sub {
+			my ( $value, $a ) = @_;
+			push(
+				@{ $a->{long} },
+				split_long_args_with_quotes( 'extra_rsync_long_args (for a backup point)', $value )
+			);
+		}
+	],
+	[
+		'ssh_args',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{ssh} = $value;
+		}
+	],
+	[
+		'extra_ssh_args',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{ssh} .= ' ' . $value;
+		}
+	],
+	[
+		'one_fs',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{short} .= 'x' if ( 1 == $value );
+		}
+	],
+);
+
 ########################################
 ###      CORE PROGRAM STRUCTURE      ###
 ########################################
@@ -474,77 +580,53 @@ sub find_config_file {
 # returns no args
 # sets some global flag variables
 # exits the program with an error if we were passed invalid options
+# what each command line switch does to the global state, in the order the
+# switches are applied (later switches win, e.g. -q after -t keeps verbose = 3)
+
 sub parse_cmd_line_opts {
 	my %opts;
-	my $result;
+	my $result = getopts( 'vtxqVDc:', \%opts );
 
-	# get command line options
-	$result = getopts('vtxqVDc:', \%opts);
-
-	#
-	# validate command line args
-	#
-
-	# make sure config file is a file
-	if (defined($opts{'c'})) {
-		if (!-r "$opts{'c'}") {
-			print STDERR "File not found: $opts{'c'}\n";
-			$result = undef;
-		}
+	# make sure the config file is a readable file
+	if ( defined( $opts{'c'} ) && !-r "$opts{'c'}" ) {
+		print STDERR "File not found: $opts{'c'}\n";
+		$result = undef;
 	}
 
 	# die if we don't understand all the flags
-	if (!defined($result) or (1 != $result)) {
-
-		# At this point, getopts() or our @ARGV check will have printed out "Unknown option: -X"
+	if ( !defined($result) || ( 1 != $result ) ) {
+		# getopts() has already printed "Unknown option: -X"
 		print STDERR "Type \"rsnapshot help\" or \"man rsnapshot\" for more information.\n";
 		exit(1);
 	}
 
-	#
-	# with that out of the way, we can go about the business of setting global variables
-	#
-
-	# set command
 	$cmd = $ARGV[0];
 
-	# check for extra bogus arguments that getopts() didn't catch
-	if (defined($cmd) && ('du' ne $cmd) && ('diff' ne $cmd) && ('sync' ne $cmd)) {
-		if (scalar(@ARGV) > 1) {
-			for (my $i = 1; $i < scalar(@ARGV); $i++) {
-				print STDERR "Unknown option: $ARGV[$i]\n";
-				print STDERR "Please make sure all switches come before commands\n";
-				print STDERR "(e.g., 'rsnapshot -v alpha', not 'rsnapshot alpha -v')\n";
-				exit(1);
-			}
+	_cmd_line_check_extra_args();
 
-			$result = undef;
-		}
+	for my $entry (@CMD_LINE_FLAG) {
+		my ( $flag, $apply ) = @$entry;
+		next unless defined $opts{$flag};
+		$apply->( $opts{$flag} );
 	}
 
-	# alternate config file?
-	if (defined($opts{'c'})) {
-		$config_file = $opts{'c'};
+	return;
+}
+
+# switches must come before the command: report and die when they do not
+sub _cmd_line_check_extra_args {
+	return unless defined($cmd);
+	return if $cmd eq 'du' || $cmd eq 'diff' || $cmd eq 'sync';
+	return unless scalar(@ARGV) > 1;
+
+	for ( my $i = 1; $i < scalar(@ARGV); $i++ ) {
+		print STDERR "Unknown option: $ARGV[$i]\n";
+		print STDERR "Please make sure all switches come before commands\n";
+		print STDERR "(e.g., 'rsnapshot -v alpha', not 'rsnapshot alpha -v')\n";
+		exit(1);
 	}
 
-	# test? (just show what WOULD be done)
-	if (defined($opts{'t'})) {
-		$test    = 1;
-		$verbose = 3;
-	}
-
-	# quiet?
-	if (defined($opts{'q'})) { $verbose = 1; }
-
-	# verbose (or extra verbose)?
-	if (defined($opts{'v'})) { $verbose = 3; }
-	if (defined($opts{'V'})) { $verbose = 4; }
-
-	# debug
-	if (defined($opts{'D'})) { $verbose = 5; }
-
-	# one file system? (don't span partitions with rsync)
-	if (defined($opts{'x'})) { $one_fs = 1; }
+	return;
 }
 
 # accepts an optional argument - no arg means to parse the default file,
@@ -1864,49 +1946,8 @@ sub _validate_destination_conflicts {
 # this is for individual backup points only
 # per-backup-point options: which names are known, how their value is
 # validated, and how include/exclude are folded into rsync_long_args
-my @BACKUP_OPT_DISABLED = qw(cmd_preexec cmd_postexec cmd_ssh cmd_rsync verbose loglevel);
 
-my %BACKUP_OPT_VALIDATE = (
-	one_fs => sub {
-		my ($value) = @_;
-		return Rsnapshot::Value::is_boolean($value) ? 1 : 0;
-	},
-	rsync_short_args => sub {
-		my ($value) = @_;
-		return 1 if 0 != Rsnapshot::Value::is_valid_rsync_short_args($value);
-		print_err("rsync_short_args \"$value\" not in correct format", 2);
-		return 0;
-	},
-	include_file => sub { return _backup_opt_check_file( 'include_file', $_[0] ) },
-	exclude_file => sub { return _backup_opt_check_file( 'exclude_file', $_[0] ) },
-);
 
-my %BACKUP_OPT_COERCE = (
-	include => sub {
-		my ( $value, $parsed, $state ) = @_;
-		$state->{include_args} = _append_arg( $state->{include_args}, "--include=$value" );
-		delete $parsed->{include};
-		return;
-	},
-	exclude => sub {
-		my ( $value, $parsed, $state ) = @_;
-		$state->{include_args} = _append_arg( $state->{include_args}, "--exclude=$value" );
-		delete $parsed->{exclude};
-		return;
-	},
-	include_file => sub {
-		my ( $value, $parsed, $state ) = @_;
-		$state->{include_file_args} = _append_arg( $state->{include_file_args}, "--include-from=$value" );
-		delete $parsed->{include_file};
-		return;
-	},
-	exclude_file => sub {
-		my ( $value, $parsed, $state ) = @_;
-		$state->{include_file_args} = _append_arg( $state->{include_file_args}, "--exclude-from=$value" );
-		delete $parsed->{exclude_file};
-		return;
-	},
-);
 
 # appends one argument to an accumulating argument string
 sub _append_arg {
@@ -3513,61 +3554,6 @@ sub _rsync_is_rolled_back {
 # merges the per-backup-point options over the global rsync/ssh arguments
 # per-backup-point options replace or extend the global rsync/ssh arguments;
 # order matters: the plain *_args entries come before the extra_*_args entries
-my @RSYNC_POINT_OPTIONS = (
-	[
-		'rsync_short_args',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{short} = $value;
-		}
-	],
-	[
-		'extra_rsync_short_args',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{short} .= '-' if ( !$a->{short} );
-			$a->{short} .= substr $value, 1;
-		}
-	],
-	[
-		'rsync_long_args',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{long} = [ split_long_args_with_quotes( 'rsync_long_args (for a backup point)', $value ) ];
-		}
-	],
-	[
-		'extra_rsync_long_args',
-		sub {
-			my ( $value, $a ) = @_;
-			push(
-				@{ $a->{long} },
-				split_long_args_with_quotes( 'extra_rsync_long_args (for a backup point)', $value )
-			);
-		}
-	],
-	[
-		'ssh_args',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{ssh} = $value;
-		}
-	],
-	[
-		'extra_ssh_args',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{ssh} .= ' ' . $value;
-		}
-	],
-	[
-		'one_fs',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{short} .= 'x' if ( 1 == $value );
-		}
-	],
-);
 
 sub _rsync_apply_point_opts {
 	my ( $bp_ref, $short_ref, $long_ref, $ssh_ref ) = @_;

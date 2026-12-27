@@ -46,6 +46,27 @@ for my $file (@files) {
 	else {
 		printf "%s: %d subs, none nested\n", $file, scalar @subs;
 	}
+
+	# file-scope `my @X = (` / `my %X = (` after the linear program flow are
+	# initialised too late: the flow has already run and exited
+	my @lines  = split /\n/, $source;
+	my $flow   = 0;
+	my $late   = 0;
+	for my $i ( 0 .. $#lines ) {
+		$flow = $i + 1 if $lines[$i] =~ /CORE PROGRAM STRUCTURE/;
+		next unless $flow;
+		next unless $lines[$i] =~ /^my\s+[\@%]\w+\s*=/;
+		printf "%s:%d: %s is initialised after the program flow (line %d)\n",
+			$file, $i + 1, $lines[$i], $flow;
+		$late++;
+	}
+
+	if ($late) {
+		$bad++;
+	}
+	else {
+		printf "%s: no table initialised after the program flow\n", $file;
+	}
 }
 
 exit( $bad ? 1 : 0 );
