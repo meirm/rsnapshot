@@ -336,6 +336,18 @@ my @RSYNC_POINT_OPTIONS = (
 	],
 );
 
+# the LVM directives a "backup vg/lv/..." point needs before it can work
+my @BACKUP_LVM_REQUIRED = qw(
+	linux_lvm_cmd_lvcreate
+	linux_lvm_cmd_lvremove
+	linux_lvm_cmd_mount
+	linux_lvm_cmd_umount
+	linux_lvm_snapshotsize
+	linux_lvm_snapshotname
+	linux_lvm_vgpath
+	linux_lvm_mountpath
+);
+
 ########################################
 ###      CORE PROGRAM STRUCTURE      ###
 ########################################
@@ -634,18 +646,6 @@ sub _cmd_line_check_extra_args {
 # returns no value
 # this subroutine parses the config file (rsnapshot.conf)
 #
-# the LVM directives a "backup vg/lv/..." point needs before it can work
-my @BACKUP_LVM_REQUIRED = qw(
-	linux_lvm_cmd_lvcreate
-	linux_lvm_cmd_lvremove
-	linux_lvm_cmd_mount
-	linux_lvm_cmd_umount
-	linux_lvm_snapshotsize
-	linux_lvm_snapshotname
-	linux_lvm_vgpath
-	linux_lvm_mountpath
-);
-
 # is this source usable given what the config declares?
 sub _backup_source_ok {
 	my ( $src, $line, $file_line_num ) = @_;
@@ -1771,132 +1771,129 @@ sub _validate_required_directives {
 }
 
 # no_create_root means rsnapshot must not create the snapshot_root
+# no_create_root means snapshot_root must already exist
 sub _validate_no_create_root {
 
-		# make sure that the snapshot_root exists if no_create_root is set to 1
-		if (defined($config_vars{'no_create_root'})) {
-			if (1 == $config_vars{'no_create_root'}) {
-				if (!-d "$config_vars{'snapshot_root'}") {
-					if (-e "$config_vars{'snapshot_root'}") {
-						print_err("$config_vars{'snapshot_root'} is not a directory.", 1);
-					}
-					else {
-						my $snapshot_root = $config_vars{'snapshot_root'};
+	return unless defined( $config_vars{'no_create_root'} );
+	return unless 1 == $config_vars{'no_create_root'};
 
-						# Check parent directories until we find one that exists
-						while (!-e $snapshot_root) {
-							print_err("$snapshot_root does not exist.", 1);
-							$snapshot_root =~ m%(.*)/[^/]*%;
-							if (defined($1) && $1 ne $snapshot_root) {
-								$snapshot_root = $1;
-							}
-							else {
-								last;
-							}
-						}
-						if (-e $snapshot_root && !-d $snapshot_root) {
-							print_err("$snapshot_root is not a directory.", 1);
-							syslog_err("$snapshot_root is not a directory.");
-						}
-					}
-					print_err("rsnapshot refuses to create snapshot_root when no_create_root is enabled", 1);
-					syslog_err("rsnapshot refuses to create snapshot_root when no_create_root is enabled");
-					exit(1);
-				}
-			}
-		}
+	my $root = $config_vars{'snapshot_root'};
+	return if -d $root;
+
+	if ( -e $root ) {
+		print_err("$root is not a directory.", 1);
+	}
+	else {
+		_report_missing_parent($root);
+	}
+
+	print_err("rsnapshot refuses to create snapshot_root when no_create_root is enabled", 1);
+	syslog_err("rsnapshot refuses to create snapshot_root when no_create_root is enabled");
+	exit(1);
+}
+
+# reports the first missing parent of $path, or the first parent that is not a directory
+sub _report_missing_parent {
+	my ($snapshot_root) = @_;
+
+	# walk up until we find something that exists
+	while ( !-e $snapshot_root ) {
+		print_err("$snapshot_root does not exist.", 1);
+		my $parent = ( $snapshot_root =~ m%(.*)/[^/]*% )[0];
+		last if !defined $parent || $parent eq $snapshot_root;
+		$snapshot_root = $parent;
+	}
+
+	if ( -e $snapshot_root && !-d $snapshot_root ) {
+		print_err("$snapshot_root is not a directory.", 1);
+		syslog_err("$snapshot_root is not a directory.");
+	}
 
 	return;
 }
 
 # a backup and a backup_script must not write into the same destination
+# a backup and a backup_script must not write into the same destination, and
+# two backup_scripts must not write into each other's destination
 sub _validate_destination_conflicts {
+	my ( $backup_dest, $backup_script_dest ) = _collect_destinations();
 
-		# make sure that the backup_script destination paths don't nuke data copied over for backup points
-		{
-			my @backup_dest        = ();
-			my @backup_script_dest = ();
-
-			# remember where the destination paths are...
-			foreach my $bp_ref (@backup_points) {
-
-				# skip for backup_exec since it uses no destination
-				next if (defined($$bp_ref{'cmd'}));
-
-				# backup
-				if (defined($$bp_ref{'src'})) {
-					push(@backup_dest, $$bp_ref{'dest'});
-
-					# backup_script
-				}
-				elsif (defined($$bp_ref{'script'})) {
-					push(@backup_script_dest, $$bp_ref{'dest'});
-
-				}
-
-				# something else is wrong
-				else {
-					print_err("logic error in parse_config_file(): a backup point has no src and no script", 1);
-					syslog_err("logic error in parse_config_file(): a backup point has no src and no script");
-					exit(1);
-				}
+	# backup against backup_script
+	for my $b (@$backup_dest) {
+		for my $bs (@$backup_script_dest) {
+			unless ( defined $b && defined $bs ) {
+				print_err(
+					"logic error in parse_config_file(): unique destination check failed unexpectedly", 1);
+				syslog_err(
+					"logic error in parse_config_file(): unique destination check failed unexpectedly");
+				exit(1);
 			}
 
-			# loop through and check for conflicts between backup and backup_script destination paths
-			foreach my $b_dest (@backup_dest) {
-				foreach my $bs_dest (@backup_script_dest) {
-					if (defined($b_dest) && defined($bs_dest)) {
-						my $tmp_b  = $b_dest;
-						my $tmp_bs = $bs_dest;
-
-						# add trailing slashes back in so similarly named directories don't match
-						# e.g., localhost/abc/ and localhost/ab/
-						$tmp_b  .= '/';
-						$tmp_bs .= '/';
-
-						if ("$tmp_b" =~ m/^$tmp_bs/) {
-
-							# duplicate entries, stop here
-							print_err(
-								"destination conflict between \"$tmp_b\" and \"$tmp_bs\" in backup / backup_script entries", 1);
-							syslog_err(
-								"destination conflict between \"$tmp_b\" and \"$tmp_bs\" in backup / backup_script entries");
-							exit(1);
-						}
-					}
-					else {
-						print_err("logic error in parse_config_file(): unique destination check failed unexpectedly", 1);
-						syslog_err("logic error in parse_config_file(): unique destination check failed unexpectedly");
-						exit(1);
-					}
-				}
-			}
-
-			# loop through and check for conflicts between different backup_scripts
-			for (my $i = 0; $i < scalar(@backup_script_dest); $i++) {
-				for (my $j = 0; $j < scalar(@backup_script_dest); $j++) {
-					if ($i != $j) {
-						my $path1 = $backup_script_dest[$i];
-						my $path2 = $backup_script_dest[$j];
-
-						# add trailing slashes back in so similarly named directories don't match
-						# e.g., localhost/abc/ and localhost/ab/
-						$path1 .= '/';
-						$path2 .= '/';
-
-						if (("$path1" =~ m/^$path2/) or ("$path2" =~ m/^$path1/)) {
-							print_err(
-								"destination conflict between \"$path1\" and \"$path2\" in multiple backup_script entries", 1);
-							syslog_err(
-								"destination conflict between \"$path1\" and \"$path2\" in multiple backup_script entries");
-							exit(1);
-						}
-					}
-				}
-			}
+			_dest_conflict_bail( $b, $bs, 'backup / backup_script entries' )
+				if _dest_conflict( $b, $bs );
 		}
+	}
+
+	# backup_script against backup_script
+	for my $i ( 0 .. $#$backup_script_dest ) {
+		for my $j ( 0 .. $#$backup_script_dest ) {
+			next if $i == $j;
+
+			my $one   = $backup_script_dest->[$i];
+			my $other = $backup_script_dest->[$j];
+
+			_dest_conflict_bail( $one, $other, 'multiple backup_script entries' )
+				if _dest_conflict( $one, $other ) || _dest_conflict( $other, $one );
+		}
+	}
 
 	return;
+}
+
+# splits the configured destinations into 'backup' and 'backup_script' lists
+sub _collect_destinations {
+	my @backup_dest;
+	my @backup_script_dest;
+
+	for my $bp_ref (@backup_points) {
+
+		# backup_exec has no destination
+		next if defined( $$bp_ref{'cmd'} );
+
+		if ( defined( $$bp_ref{'src'} ) ) {
+			push( @backup_dest, $$bp_ref{'dest'} );
+			next;
+		}
+
+		if ( defined( $$bp_ref{'script'} ) ) {
+			push( @backup_script_dest, $$bp_ref{'dest'} );
+			next;
+		}
+
+		print_err("logic error in parse_config_file(): a backup point has no src and no script", 1);
+		syslog_err("logic error in parse_config_file(): a backup point has no src and no script");
+		exit(1);
+	}
+
+	return ( \@backup_dest, \@backup_script_dest );
+}
+
+# true when $other/ is a prefix of $one/: the trailing slash keeps
+# localhost/abc/ and localhost/ab/ apart
+sub _dest_conflict {
+	my ( $one, $other ) = @_;
+
+	return 0 unless defined $one && defined $other;
+
+	return "$one/" =~ m{^\Q$other/\E} ? 1 : 0;
+}
+
+sub _dest_conflict_bail {
+	my ( $one, $other, $where ) = @_;
+
+	print_err( "destination conflict between \"$one/\" and \"$other/\" in $where", 1 );
+	syslog_err( "destination conflict between \"$one/\" and \"$other/\" in $where" );
+	exit(1);
 }
 
 # accepts a string of options
@@ -3073,77 +3070,25 @@ sub _rotate_lowest_zero_one {
 sub _rotate_lowest_sync_first {
 	my ($interval) = @_;
 
-	my $result = undef;
+	my $root = $config_vars{'snapshot_root'};
 
-			if ($config_vars{'sync_first'}) {
+	# .0 becomes .1 (assuming it exists)
+	_rotate_move( "$root/$interval.0", "$root/$interval.1", "$root/$interval.0/", "$root/$interval.1/" )
+		if -d "$root/$interval.0/";
 
-				# we move .0 to .1 no matter what (assuming it exists)
+	if ( 1 == $link_dest ) {
+		# link_dest: the staging area becomes the new .0
+		_rotate_move( "$root/.sync", "$root/$interval.0", "$root/.sync/", "$root/$interval.0/" )
+			if -d "$root/.sync";
+		return;
+	}
 
-				if (-d "$config_vars{'snapshot_root'}/$interval.0/") {
-					print_cmd(
-						"mv",
-						"$config_vars{'snapshot_root'}/$interval.0/",
-						"$config_vars{'snapshot_root'}/$interval.1/"
-					);
-
-					if (0 == $test) {
-						my $result = safe_rename("$config_vars{'snapshot_root'}/$interval.0",
-							"$config_vars{'snapshot_root'}/$interval.1");
-						if (0 == $result) {
-							my $errstr = '';
-							$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.0/\", \"";
-							$errstr .= "$config_vars{'snapshot_root'}/$interval.1/\")";
-							bail($errstr);
-						}
-					}
-				}
-
-				# if we're using rsync --link-dest, we need to mv sync to .0 now
-				if (1 == $link_dest) {
-
-					# mv sync .0
-
-					if (-d "$config_vars{'snapshot_root'}/.sync") {
-						print_cmd(
-							"mv",
-							"$config_vars{'snapshot_root'}/.sync/",
-							"$config_vars{'snapshot_root'}/$interval.0/"
-						);
-
-						if (0 == $test) {
-							my $result =
-							  safe_rename("$config_vars{'snapshot_root'}/.sync", "$config_vars{'snapshot_root'}/$interval.0");
-							if (0 == $result) {
-								my $errstr = '';
-								$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/.sync/\", \"";
-								$errstr .= "$config_vars{'snapshot_root'}/$interval.0/\")";
-								bail($errstr);
-							}
-						}
-					}
-
-				}
-
-				# otherwise, we hard link (except for directories, symlinks, and special files) sync to .0
-				else {
-
-					# cp -al .sync .0
-
-					if (-d "$config_vars{'snapshot_root'}/.sync/") {
-						display_cp_al("$config_vars{'snapshot_root'}/.sync/", "$config_vars{'snapshot_root'}/$interval.0/");
-						if (0 == $test) {
-							$result = cp_al("$config_vars{'snapshot_root'}/.sync", "$config_vars{'snapshot_root'}/$interval.0");
-							if (!$result) {
-								bail(
-									"Error! cp_al(\"$config_vars{'snapshot_root'}/.sync\", \"$config_vars{'snapshot_root'}/$interval.0\")"
-								);
-							}
-						}
-					}
-				}
-
-				# sync_first disabled (make sure we have a .0 directory and someplace to put it)
-			}
+	# otherwise hard link the staging area into .0
+	_rotate_cp_al(
+		"$root/.sync",
+		"$root/$interval.0",
+		"Error! cp_al(\"$root/.sync\", \"$root/$interval.0\")"
+	) if -d "$root/.sync/";
 
 	return;
 }
@@ -3152,53 +3097,21 @@ sub _rotate_lowest_sync_first {
 sub _rotate_lowest_no_sync {
 	my ( $interval, $interval_max ) = @_;
 
-	my $result = undef;
+	my $root = $config_vars{'snapshot_root'};
 
-			if ((-d "$config_vars{'snapshot_root'}/$interval.0") && ($interval_max > 0)) {
+	return unless -d "$root/$interval.0" && $interval_max > 0;
 
-				# if we're using rsync --link-dest, we need to mv .0 to .1 now
-				if (1 == $link_dest) {
+	if ( 1 == $link_dest ) {
+		_rotate_move( "$root/$interval.0", "$root/$interval.1", "$root/$interval.0/", "$root/$interval.1/" )
+			if -d "$root/$interval.0/";
+		return;
+	}
 
-					# move .0 to .1
-
-					if (-d "$config_vars{'snapshot_root'}/$interval.0/") {
-						print_cmd(
-							"mv $config_vars{'snapshot_root'}/$interval.0/ $config_vars{'snapshot_root'}/$interval.1/");
-
-						if (0 == $test) {
-							my $result = safe_rename("$config_vars{'snapshot_root'}/$interval.0",
-								"$config_vars{'snapshot_root'}/$interval.1");
-							if (0 == $result) {
-								my $errstr = '';
-								$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.0/\", ";
-								$errstr .= "\"$config_vars{'snapshot_root'}/$interval.1/\")";
-								bail($errstr);
-							}
-						}
-					}
-
-				}
-
-				# otherwise, we hard link (except for directories, symlinks, and special files) .0 over to .1
-				else {
-
-					# call generic cp_al() subroutine
-					if (-d "$config_vars{'snapshot_root'}/$interval.0/") {
-						display_cp_al("$config_vars{'snapshot_root'}/$interval.0",
-							"$config_vars{'snapshot_root'}/$interval.1");
-						if (0 == $test) {
-							$result =
-							  cp_al("$config_vars{'snapshot_root'}/$interval.0/", "$config_vars{'snapshot_root'}/$interval.1/");
-							if (!$result) {
-								my $errstr = '';
-								$errstr .= "Error! cp_al(\"$config_vars{'snapshot_root'}/$interval.0/\", ";
-								$errstr .= "\"$config_vars{'snapshot_root'}/$interval.1/\")";
-								bail($errstr);
-							}
-						}
-					}
-				}
-			}
+	_rotate_cp_al(
+		"$root/$interval.0",
+		"$root/$interval.1",
+		"Error! cp_al(\"$root/$interval.0/\", \"$root/$interval.1/\")"
+	) if -d "$root/$interval.0/";
 
 	return;
 }
@@ -3367,41 +3280,22 @@ sub _rsync_lvm_cleanup {
 sub _rsync_find_link_dest {
 	my ( $interval, $bp_ref, $start_num ) = @_;
 
-	my $interval_link_dest;
-	my $interval_num_link_dest;
+	my $root = $config_vars{'snapshot_root'};
 
-		# look for the most recent link_dest target directory
-		# loop through all snapshots until we find the first match
-		foreach my $i_ref (@intervals) {
-			if (defined($$i_ref{'number'})) {
-				for (my $i = $start_num; $i < $$i_ref{'number'}; $i++) {
-					my $i_check;
-					if ($test && $interval ne 'sync') {
+	# the first match wins; snapshots are looked at most recent first
+	for my $i_ref (@intervals) {
+		next unless defined( $$i_ref{'number'} );
 
-						# A real run would already have rotated the snapshots up, but this test run hasn't.
-						# Hence, to know whether $i would exist at this point of a real run, we must check for $i - 1.
-						$i_check = $i - 1;
-					}
-					else {
-						$i_check = $i;
-					}
+		for ( my $i = $start_num; $i < $$i_ref{'number'}; $i++ ) {
+			# a real run has already rotated, this test run has not: check i-1
+			my $i_check = ( $test && $interval ne 'sync' ) ? $i - 1 : $i;
 
-					# once we find a valid link_dest target, the search is over
-					if (-e "$config_vars{'snapshot_root'}/$$i_ref{'interval'}.$i_check/$$bp_ref{'dest'}") {
-						if (!defined($interval_link_dest) && !defined($interval_num_link_dest)) {
-							$interval_link_dest     = $$i_ref{'interval'};
-							$interval_num_link_dest = $i;
-						}
-
-						# we'll still loop through the outer loop a few more times, but the defined() check above
-						# will make sure the first match wins
-						last;
-					}
-				}
-			}
+			my $candidate = "$root/$$i_ref{'interval'}.$i_check/$$bp_ref{'dest'}";
+			return ( $$i_ref{'interval'}, $i ) if -e $candidate;
 		}
+	}
 
-	return ( $interval_link_dest, $interval_num_link_dest );
+	return ( undef, undef );
 }
 
 # true when this destination already failed and is waiting for a rollback
@@ -4117,50 +4011,35 @@ sub _script_run {
 sub _script_link_dest_pullback {
 	my ( $interval, $bp_ref ) = @_;
 
-	my $result = undef;
+	return unless 1 == $link_dest;
 
-		# if we're using link_dest, pull back the previous files (as links) that were moved up if any.
-		# this is because in this situation, .0 will always be empty, so we'll pull select things
-		# from .1 back to .0 if possible. these will be used as a baseline for diff comparisons by
-		# sync_if_different() down below.
-		if (1 == $link_dest) {
-			my $lastdir;
-			my $curdir;
+	my $root = $config_vars{'snapshot_root'};
+	my $dest = $$bp_ref{'dest'};
 
-			if ($interval eq 'sync') {
-				$lastdir = "$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".0/$$bp_ref{'dest'}";
-				$curdir  = "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}";
-			}
-			else {
-				$lastdir = "$config_vars{'snapshot_root'}/$interval.1/$$bp_ref{'dest'}";
-				$curdir  = "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}";
-			}
+	# for a sync the baseline is the lowest interval.0, for a normal run it is .1
+	my ( $lastdir, $curdir );
+	if ( $interval eq 'sync' ) {
+		$lastdir = "$root/" . $intervals[0]->{'interval'} . ".0/$dest";
+		$curdir  = "$root/.sync/$dest";
+	}
+	else {
+		$lastdir = "$root/$interval.1/$dest";
+		$curdir  = "$root/$interval.0/$dest";
+	}
 
-			# make sure we have a slash at the end
-			if ($lastdir !~ m/\/$/) {
-				$lastdir .= '/';
-			}
-			if ($curdir !~ m/\/$/) {
-				$curdir .= '/';
-			}
+	# a trailing slash is required for an existing tree
+	$lastdir .= '/' unless $lastdir =~ m{/$};
+	$curdir  .= '/' unless $curdir  =~ m{/$};
 
-			# if we even have files from last time
-			if (-e "$lastdir") {
+	return unless -e $lastdir;
+	return if -e $curdir;    # already populated, never clobber
 
-				# and we're not somehow clobbering an existing directory (shouldn't happen)
-				if (!-e "$curdir") {
+	display_cp_al( $lastdir, $curdir );
+	return if 0 != $test;
 
-					# call generic cp_al() subroutine
-					display_cp_al("$lastdir", "$curdir");
-					if (0 == $test) {
-						$result = cp_al("$lastdir", "$curdir");
-						if (!$result) {
-							print_err("Warning! cp_al(\"$lastdir\", \"$curdir/\")", 2);
-						}
-					}
-				}
-			}
-		}
+	if ( !cp_al( $lastdir, $curdir ) ) {
+		print_err("Warning! cp_al(\"$lastdir\", \"$curdir/\")", 2);
+	}
 
 	return;
 }
@@ -4416,19 +4295,18 @@ sub create_backup_point_dir {
 # instead of recursively copying links to the files. it also helps with failed
 # backup scripts.
 #
+# undoes failed backups: removes whatever landed in the destination interval
+# and hard links the previous copy of that path back in
 sub rollback_failed_backups {
 	my $interval = shift(@_);
 
-	if (!defined($interval)) { bail('interval not defined in rollback_failed_backups()'); }
+	if ( !defined($interval) ) { bail('interval not defined in rollback_failed_backups()'); }
 
-	my $result;
-	my $rsync_short_args = $default_rsync_short_args;
+	my $root = $config_vars{'snapshot_root'};
 
-	# handle 'sync' case
-	my $interval_src;
-	my $interval_dest;
-
-	if ($interval eq 'sync') {
+	# handle 'sync' case: .sync is rebuilt from the lowest interval.0
+	my ( $interval_src, $interval_dest );
+	if ( $interval eq 'sync' ) {
 		$interval_src  = $intervals[0]->{'interval'} . '.0';
 		$interval_dest = '.sync';
 	}
@@ -4437,53 +4315,23 @@ sub rollback_failed_backups {
 		$interval_dest = "$interval.0";
 	}
 
-	# extra verbose?
-	if ($verbose > 3) { $rsync_short_args .= 'v'; }
+	for my $rollback_point (@rollback_points) {
+		my $src  = "$root/$interval_src/$rollback_point";
+		my $dest = "$root/$interval_dest/$rollback_point";
 
-	# rollback failed backups (if we're using link_dest)
-	foreach my $rollback_point (@rollback_points) {
-
-		# make sure there's something to rollback from
-		if (!-e "$config_vars{'snapshot_root'}/$interval_src/$rollback_point") {
-			next;
-		}
+		next unless -e $src;    # nothing to roll back from
 
 		print_warn("Rolling back \"$rollback_point\"", 2);
 		syslog_warn("Rolling back \"$rollback_point\"");
 
-		# using link_dest, this probably won't happen
-		# just in case, we may have to delete the old backup point from interval.0 / .sync
-		if (-e "$config_vars{'snapshot_root'}/$interval_dest/$rollback_point") {
-			display_rm_rf("$config_vars{'snapshot_root'}/$interval_dest/$rollback_point");
-			if (0 == $test) {
-				$result = rm_rf("$config_vars{'snapshot_root'}/$interval_dest/$rollback_point");
-				if (0 == $result) {
-					bail("Error! rm_rf(\"$config_vars{'snapshot_root'}/$interval_dest/$rollback_point\")\n");
-				}
-			}
-		}
+		# whatever landed in the destination interval goes away first
+		_rotate_remove( $dest, "Error! rm_rf(\"$dest\")\n" ) if -e $dest;
 
-		# copy hard links back from .1 to .0
-		# this will re-populate the .0 directory without taking up (much) additional space
-		#
-		# if we're doing a 'sync', then instead of .1 and .0, it's lowest.0 and .sync
-		display_cp_al(
-			"$config_vars{'snapshot_root'}/$interval_src/$rollback_point",
-			"$config_vars{'snapshot_root'}/$interval_dest/$rollback_point"
-		);
-		if (0 == $test) {
-			$result = cp_al(
-				"$config_vars{'snapshot_root'}/$interval_src/$rollback_point",
-				"$config_vars{'snapshot_root'}/$interval_dest/$rollback_point"
-			);
-			if (!$result) {
-				my $errstr = '';
-				$errstr .= "Error! cp_al(\"$config_vars{'snapshot_root'}/$interval_src/$rollback_point\", ";
-				$errstr .= "\"$config_vars{'snapshot_root'}/$interval_dest/$rollback_point\")";
-				bail($errstr);
-			}
-		}
+		# hard link the previous copy back in; it costs (almost) no space
+		_rotate_cp_al( $src, $dest, "Error! cp_al(\"$src\", \"$dest\")" );
 	}
+
+	return;
 }
 
 # accepts interval
@@ -4525,45 +4373,63 @@ sub touch_interval_dir {
 # does not return a value, it bails instantly if there's a problem
 
 # moves the oldest snapshot to _delete.$$ (lazy deletes) or removes it
+# renames one snapshot directory, printing the command and bailing on failure
+sub _rotate_move {
+	my ( $from, $to, $err_from, $err_to ) = @_;
+
+	print_cmd( "mv", "$from/ $to/" );
+	return if $test;
+
+	my $result = safe_rename( $from, $to );
+	return if 0 != $result;
+
+	my $errstr = '';
+	$errstr .= "Error! safe_rename(\"$err_from\", \"";
+	$errstr .= "$err_to\")";
+	bail($errstr);
+}
+
+# removes a snapshot directory, printing the command and bailing on failure
+sub _rotate_remove {
+	my ( $dir, $err ) = @_;
+
+	display_rm_rf($dir);
+	return if $test;
+
+	my $result = rm_rf($dir);
+	bail($err) if 0 == $result;
+
+	return;
+}
+
+# hard links one snapshot tree to another, printing the command and bailing on failure
+sub _rotate_cp_al {
+	my ( $from, $to, $err ) = @_;
+
+	display_cp_al( $from, $to );
+	return if $test;
+
+	my $result = cp_al( $from, $to );
+	bail($err) if !$result;
+
+	return;
+}
+
 sub _rotate_lowest_oldest {
 	my ( $interval, $interval_max ) = @_;
 
-		# remove oldest directory
-		if ((-d "$config_vars{'snapshot_root'}/$interval.$interval_max") && ($interval_max > 0)) {
+	my $root   = $config_vars{'snapshot_root'};
+	my $oldest = "$root/$interval.$interval_max";
 
-			# if use_lazy_deletes is set move the oldest directory to _delete.$$
-			if (1 == $use_lazy_deletes) {
-				print_cmd(
-					"mv",
-					"$config_vars{'snapshot_root'}/$interval.$interval_max/",
-					"$config_vars{'snapshot_root'}/_delete.$$/"
-				);
+	return unless -d $oldest && $interval_max > 0;
 
-				if (0 == $test) {
-					my $result = safe_rename("$config_vars{'snapshot_root'}/$interval.$interval_max",
-						"$config_vars{'snapshot_root'}/_delete.$$");
-					if (0 == $result) {
-						my $errstr = '';
-						$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\", \"";
-						$errstr .= "$config_vars{'snapshot_root'}/_delete.$$/\")";
-						bail($errstr);
-					}
-				}
+	# lazy deletes move the oldest directory aside instead of deleting it now
+	if ( 1 == $use_lazy_deletes ) {
+		_rotate_move( $oldest, "$root/_delete.$$", "$oldest/", "$root/_delete.$$/" );
+		return;
+	}
 
-			}
-
-			# otherwise the default is to delete the oldest directory for this interval
-			else {
-				display_rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
-
-				if (0 == $test) {
-					my $result = rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
-					if (0 == $result) {
-						bail("Error! rm_rf(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\")\n");
-					}
-				}
-			}
-		}
+	_rotate_remove( "$oldest/", "Error! rm_rf(\"$oldest/\")\n" );
 
 	return;
 }
@@ -4572,41 +4438,23 @@ sub _rotate_lowest_oldest {
 sub _rotate_lowest_middle {
 	my ( $interval, $interval_max ) = @_;
 
-		# rotate the middle ones
-		if ($interval_max > 0) {
+	return unless $interval_max > 0;
 
-			# Have we rotated a directory for this interval?
-			my $dir_rotated = 0;
-			for (my $i = ($interval_max - 1); $i > 0; $i--) {
-				if (-d "$config_vars{'snapshot_root'}/$interval.$i") {
-					print_cmd(
-						"mv",
-						"$config_vars{'snapshot_root'}/$interval.$i/ ",
-						"$config_vars{'snapshot_root'}/$interval." . ($i + 1) . "/"
-					);
+	my $root        = $config_vars{'snapshot_root'};
+	my $dir_rotated = 0;
 
-					if (0 == $test) {
-						my $result = safe_rename(
-							"$config_vars{'snapshot_root'}/$interval.$i",
-							("$config_vars{'snapshot_root'}/$interval." . ($i + 1))
-						);
-						if (0 == $result) {
-							my $errstr = '';
-							$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$i/\", \"";
-							$errstr .= "$config_vars{'snapshot_root'}/$interval." . ($i + 1) . '/' . "\")";
-							bail($errstr);
-						}
-					}
-					$dir_rotated = 1;
-				}
-				elsif ($dir_rotated) {
+	for ( my $i = $interval_max - 1; $i > 0; $i-- ) {
+		my $dir = "$root/$interval.$i";
 
-					# We have rotated a directory for this interval, but $i
-					# does not exist - that probably means a hole.
-					print_msg("Note: $config_vars{'snapshot_root'}/$interval.$i missing, cannot rotate it", 4);
-				}
-			}
+		if ( !-d $dir ) {
+			# a hole after a rotation: report it, do not fail
+			print_msg("Note: $dir missing, cannot rotate it", 4) if $dir_rotated;
+			next;
 		}
+
+		_rotate_move( $dir, "$root/$interval." . ( $i + 1 ), "$dir/", "$root/$interval." . ( $i + 1 ) . '/' );
+		$dir_rotated = 1;
+	}
 
 	return;
 }
@@ -4650,51 +4498,20 @@ sub rotate_higher_interval {
 sub _rotate_higher_oldest {
 	my ( $interval, $interval_max ) = @_;
 
-	my $result = undef;
+	my $root   = $config_vars{'snapshot_root'};
+	my $oldest = "$root/$interval.$interval_max";
 
-		# ROTATE DIRECTORIES
-		#
-		# delete the oldest one (if we're keeping more than one)
-		if (-d "$config_vars{'snapshot_root'}/$interval.$interval_max") {
+	if ( !-d $oldest ) {
+		print_msg("$oldest not present (yet), nothing to delete", 4);
+		return;
+	}
 
-			# if use_lazy_deletes is set move the oldest directory to _delete.$$
-			# otherwise perform the default behavior
-			if (1 == $use_lazy_deletes) {
-				print_cmd(
-					"mv ",
-					"$config_vars{'snapshot_root'}/$interval.$interval_max/ ",
-					"$config_vars{'snapshot_root'}/_delete.$$/"
-				);
+	if ( 1 == $use_lazy_deletes ) {
+		_rotate_move( $oldest, "$root/_delete.$$", "$oldest/", "$root/_delete.$$/" );
+		return;
+	}
 
-				if (0 == $test) {
-					my $result = safe_rename(
-						"$config_vars{'snapshot_root'}/$interval.$interval_max",
-						("$config_vars{'snapshot_root'}/_delete.$$")
-					);
-					if (0 == $result) {
-						my $errstr = '';
-						$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\", \"";
-						$errstr .= "$config_vars{'snapshot_root'}/_delete.$$/\")";
-						bail($errstr);
-					}
-				}
-			}
-			else {
-				display_rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
-
-				if (0 == $test) {
-					my $result = rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
-					if (0 == $result) {
-						bail("Could not rm_rf(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\");");
-					}
-				}
-			}
-
-		}
-		else {
-			print_msg(
-				"$config_vars{'snapshot_root'}/$interval.$interval_max not present (yet), nothing to delete", 4);
-		}
+	_rotate_remove( "$oldest/", "Could not rm_rf(\"$oldest/\");" );
 
 	return;
 }
@@ -4703,33 +4520,18 @@ sub _rotate_higher_oldest {
 sub _rotate_higher_middle {
 	my ( $interval, $interval_max ) = @_;
 
-	my $result = undef;
+	my $root = $config_vars{'snapshot_root'};
 
-		# rotate the middle ones
-		for (my $i = ($interval_max - 1); $i >= 0; $i--) {
-			if (-d "$config_vars{'snapshot_root'}/$interval.$i") {
-				print_cmd(
-					"mv $config_vars{'snapshot_root'}/$interval.$i/ ",
-					"$config_vars{'snapshot_root'}/$interval." . ($i + 1) . "/"
-				);
+	for ( my $i = $interval_max - 1; $i >= 0; $i-- ) {
+		my $dir = "$root/$interval.$i";
 
-				if (0 == $test) {
-					my $result = safe_rename(
-						"$config_vars{'snapshot_root'}/$interval.$i",
-						("$config_vars{'snapshot_root'}/$interval." . ($i + 1))
-					);
-					if (0 == $result) {
-						my $errstr = '';
-						$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$i/\", \"";
-						$errstr .= "$config_vars{'snapshot_root'}/$interval." . ($i + 1) . '/' . "\")";
-						bail($errstr);
-					}
-				}
-			}
-			else {
-				print_msg("$config_vars{'snapshot_root'}/$interval.$i not present (yet), nothing to rotate", 4);
-			}
+		if ( !-d $dir ) {
+			print_msg("$dir not present (yet), nothing to rotate", 4);
+			next;
 		}
+
+		_rotate_move( $dir, "$root/$interval." . ( $i + 1 ), "$dir/", "$root/$interval." . ( $i + 1 ) . '/' );
+	}
 
 	return;
 }
@@ -4738,44 +4540,21 @@ sub _rotate_higher_middle {
 sub _rotate_higher_pull_up {
 	my ( $interval, $interval_num, $prev_interval, $prev_interval_max ) = @_;
 
-	my $result = undef;
+	my $root    = $config_vars{'snapshot_root'};
+	my $prevdir = "$root/$prev_interval.$prev_interval_max";
 
-		# prev.max and interval.0 require more attention
-		if (-d "$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max") {
-			my $result;
+	if ( !-d $prevdir ) {
+		print_msg("$prevdir not present (yet), nothing to copy", 2);
+		return;
+	}
 
-			# if the previous interval has at least 2 snapshots,
-			# or if the previous interval isn't the smallest one,
-			# move the last one up a level
-			if (($prev_interval_max >= 1) or ($interval_num >= 2)) {
+	# only pull up when the previous interval really has something to give
+	if ( $prev_interval_max < 1 && $interval_num < 2 ) {
+		print_err("$prev_interval must be above 1 to keep snapshots at the $interval level", 1);
+		exit(1);
+	}
 
-				# mv alpha.5 to beta.0 (or whatever intervals we're using)
-				print_cmd("mv $config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max/ ",
-					"$config_vars{'snapshot_root'}/$interval.0/");
-
-				if (0 == $test) {
-					$result = safe_rename("$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max",
-						"$config_vars{'snapshot_root'}/$interval.0");
-					if (0 == $result) {
-						my $errstr = '';
-						$errstr .=
-						  "Error! safe_rename(\"$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max/\", ";
-						$errstr .= "\"$config_vars{'snapshot_root'}/$interval.0/\")";
-						bail($errstr);
-					}
-				}
-			}
-			else {
-				print_err("$prev_interval must be above 1 to keep snapshots at the $interval level", 1);
-				exit(1);
-			}
-		}
-		else {
-			print_msg(
-				"$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max not present (yet), nothing to copy",
-				2
-			);
-		}
+	_rotate_move( $prevdir, "$root/$interval.0", "$prevdir/", "$root/$interval.0/" );
 
 	return;
 }
