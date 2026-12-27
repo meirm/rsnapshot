@@ -3010,72 +3010,7 @@ sub backup_lowest_interval {
 		$sync_dest_dir = $ARGV[1];
 	}
 
-	# sync live filesystem data and backup script output to $interval.0
-	# loop through each backup point, backup exec, and backup script
-	foreach my $bp_ref (@backup_points) {
-
-		# rsync the given backup point into the snapshot root
-		if (defined($$bp_ref{'dest'}) && (defined($$bp_ref{'src'}) or defined($$bp_ref{'script'}))) {
-
-			# if we're doing a sync and we specified an parameter on the command line (for the destination path),
-			# only sync directories matching the destination path
-			if (($$id_ref{'interval'} eq 'sync') && (defined($sync_dest_dir))) {
-				my $avail_path = Rsnapshot::Path::remove_trailing_slash($$bp_ref{'dest'});
-				my $req_path   = Rsnapshot::Path::remove_trailing_slash($sync_dest_dir);
-
-				# if we have a match, sync this entry
-				if ($avail_path eq $req_path) {
-
-					# rsync
-					if ($$bp_ref{'src'}) {
-						rsync_backup_point($$id_ref{'interval'}, $bp_ref);
-
-						# backup_script
-					}
-					elsif ($$bp_ref{'script'}) {
-						exec_backup_script($$id_ref{'interval'}, $bp_ref);
-					}
-
-					# ok, we got at least one dest match
-					$sync_dest_matches++;
-				}
-
-			}
-
-			# this is a normal operation, either a sync or a lowest interval sync/rotate
-			else {
-
-				# rsync
-				if ($$bp_ref{'src'}) {
-					rsync_backup_point($$id_ref{'interval'}, $bp_ref);
-
-					# backup_script
-				}
-				elsif ($$bp_ref{'script'}) {
-					exec_backup_script($$id_ref{'interval'}, $bp_ref);
-				}
-			}
-
-			# run a simple command
-		}
-		elsif (defined($$bp_ref{'cmd'})) {
-			my $rc = exec_cmd($$bp_ref{'cmd'});
-			if ($rc != 0) {
-				if ($$bp_ref{'importance'} eq 'required') {
-					bail("\"$$bp_ref{'cmd'}\" returned \"$rc\". Exiting.");
-				}
-				else {
-					print_warn("\"$$bp_ref{'cmd'}\" returned \"$rc\"", 2);
-				}
-			}
-
-		}
-
-		# this should never happen
-		else {
-			bail('invalid backup point data in backup_lowest_interval()');
-		}
-	}
+	$sync_dest_matches = _handle_all_backup_points( $id_ref, \$sync_dest_dir );
 
 	if ($$id_ref{'interval'} eq 'sync') {
 		if (defined($sync_dest_dir) && (0 == $sync_dest_matches)) {
@@ -4321,6 +4256,88 @@ sub exec_cmd {
 
 # accepts no arguments
 # returns the exit code of the defined preexec script, or undef if the command is not found
+# runs every backup point: rsync, backup_script or backup_exec, honouring a
+# 'sync <dest>' filter when one was given on the command line. Returns how
+# many points matched that filter.
+sub _handle_all_backup_points {
+	my ( $id_ref, $sync_dest_dir_ref ) = @_;
+
+	my $matches = 0;
+	for my $bp_ref (@backup_points) {
+		$matches += _run_one_backup_point( $id_ref, $bp_ref, $sync_dest_dir_ref );
+	}
+
+	return $matches;
+}
+
+# one backup point; returns 1 when it matched a 'sync <dest>' filter
+sub _run_one_backup_point {
+	my ( $id_ref, $bp_ref, $sync_dest_dir_ref ) = @_;
+
+	if (   defined( $$bp_ref{'dest'} )
+		&& ( defined( $$bp_ref{'src'} ) || defined( $$bp_ref{'script'} ) ) )
+	{
+		return _sync_point_matches( $$id_ref{'interval'}, $bp_ref, $sync_dest_dir_ref );
+	}
+
+	if ( defined( $$bp_ref{'cmd'} ) ) {
+		_run_backup_exec($bp_ref);
+		return 0;
+	}
+
+	bail('invalid backup point data in backup_lowest_interval()');
+}
+
+# 1 when this point matches the optional 'sync <dest>' filter and ran
+sub _sync_point_matches {
+	my ( $interval, $bp_ref, $sync_dest_dir_ref ) = @_;
+
+	my $sync_dest_dir = $$sync_dest_dir_ref;
+
+	if ( $interval eq 'sync' && defined($sync_dest_dir) ) {
+		my $avail_path = Rsnapshot::Path::remove_trailing_slash( $$bp_ref{'dest'} );
+		my $req_path   = Rsnapshot::Path::remove_trailing_slash($sync_dest_dir);
+
+		return 0 unless $avail_path eq $req_path;
+
+		_run_point_action( $interval, $bp_ref );
+		return 1;
+	}
+
+	_run_point_action( $interval, $bp_ref );
+	return 0;
+}
+
+# rsync or backup_script for one point
+sub _run_point_action {
+	my ( $interval, $bp_ref ) = @_;
+
+	if ( $$bp_ref{'src'} ) {
+		rsync_backup_point( $interval, $bp_ref );
+	}
+	elsif ( $$bp_ref{'script'} ) {
+		exec_backup_script( $interval, $bp_ref );
+	}
+
+	return;
+}
+
+# a backup_exec command; a required command that fails aborts the run
+sub _run_backup_exec {
+	my ($bp_ref) = @_;
+
+	my $rc = exec_cmd( $$bp_ref{'cmd'} );
+
+	if ( $rc != 0 ) {
+		if ( $$bp_ref{'importance'} eq 'required' ) {
+			bail("\"$$bp_ref{'cmd'}\" returned \"$rc\". Exiting.");
+		}
+		print_warn( "\"$$bp_ref{'cmd'}\" returned \"$rc\"", 2 );
+	}
+
+	return;
+}
+
 sub exec_cmd_preexec {
 	my $retval = 0;
 
