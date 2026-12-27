@@ -1,0 +1,69 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin ();
+use lib "$FindBin::RealBin/../lib";
+
+use Getopt::Long qw(GetOptions);
+use JSON::PP ();
+use Agentic::Architecture;
+
+my $policy = 'default';
+my $root   = '.';
+my $json   = 0;
+my $quiet  = 0;
+my $help   = 0;
+
+GetOptions(
+    'policy=s' => \$policy,
+    'root=s'   => \$root,
+    'json'     => \$json,
+    'quiet'    => \$quiet,
+    'help|h'   => \$help,
+) or exit 2;
+
+if ($help) {
+    print <<"USAGE";
+Usage: agentic-perl-lint [options] [paths...]
+
+Checks Perl sources against an architectural policy (see policies/).
+
+Options:
+  --policy NAME|FILE   policy name (default, strict, self) or path to a JSON file [default: default]
+  --root DIR           project root used for layer resolution [default: .]
+  --json               machine-readable output
+  --quiet              print nothing on success
+  -h, --help           this message
+
+Exit status: 0 no violations, 1 violations found, 2 usage error.
+USAGE
+    exit 0;
+}
+
+my @paths = @ARGV ? @ARGV : ('.');
+@paths = grep { -e $_ } @paths;
+@paths = ('.') unless @paths;
+
+my $arch = Agentic::Architecture->new( policy => $policy, root => $root );
+my @violations = $arch->check_paths(@paths);
+
+if ($json) {
+    print JSON::PP->new->canonical->pretty->encode(
+        {
+            policy     => $arch->name,
+            checked    => \@paths,
+            violations => \@violations,
+            ok         => ( @violations ? JSON::PP::false() : JSON::PP::true() ),
+        }
+    );
+}
+elsif (@violations) {
+    print $arch->report(@violations), "\n";
+    printf "%d violation%s (policy: %s)\n", scalar @violations,
+        ( @violations == 1 ? '' : 's' ), $arch->name;
+}
+elsif ( !$quiet ) {
+    printf "ok (policy: %s, paths: %s)\n", $arch->name, join( ', ', @paths );
+}
+
+exit( @violations ? 1 : 0 );

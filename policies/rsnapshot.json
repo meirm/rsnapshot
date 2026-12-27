@@ -1,0 +1,33 @@
+{
+  "name": "rsnapshot",
+  "version": 1,
+  "description": "Policy for the rsnapshot scripts in this repository, applied as a ratchet. Wave 0 (this file): every rule that the current code already satisfies is on, so the gate is green and stays green. Debt still open: system_exec (16 sites) and backtick (9 sites) in rsnapshot-program.pl, which wave 1 removes by moving process execution into lib/Rsnapshot/Command.pm; metric limits, which wave 2+ reach by splitting the monolith.",
+  "rules": {
+    "string_eval": 1,
+    "symbolic_ref": 1,
+    "backtick": 0,
+    "shell_pipe_open": 1,
+    "two_arg_open": 1,
+    "system_exec": 0,
+    "goto": 1,
+    "tie": 1,
+    "dynamic_require": 1,
+    "format": 1,
+    "no_strict": 1,
+    "require_use": ["strict", "warnings"],
+    "max_sub_lines": 0,
+    "max_complexity": 0,
+    "max_nesting": 0,
+    "max_file_lines": 0,
+    "forbid_modules": ["LWP", "HTTP::Tiny", "Net::*", "DBI"],
+    "allow_system_in": ["lib/Rsnapshot/Command.pm", "t/", "dev/"],
+    "exclude_paths": [
+      "lib/Agentic/*.pm",
+      "utils/**",
+      "t/**",
+      "dev/**",
+      "autom4te.cache/**"
+    ],
+    "layers": []
+  }
+}

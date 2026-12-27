@@ -1,0 +1,29 @@
+{
+  "name": "rsnapshot-lib",
+  "version": 1,
+  "description": "Policy for new library modules under lib/Rsnapshot/. These files are written under the full Agentic Perl profile: Agentic::Strict is required, every construct ban is on, and subroutines are small. lib/Rsnapshot/Command.pm is the single audited place that spawns processes, so it is excluded here and covered by policies/rsnapshot.json instead.",
+  "rules": {
+    "string_eval": 1,
+    "symbolic_ref": 1,
+    "backtick": 1,
+    "shell_pipe_open": 1,
+    "two_arg_open": 1,
+    "system_exec": 1,
+    "goto": 1,
+    "tie": 1,
+    "dynamic_require": 1,
+    "format": 1,
+    "no_strict": 1,
+    "require_use": ["Agentic::Strict"],
+    "max_sub_lines": 30,
+    "max_complexity": 8,
+    "max_nesting": 3,
+    "max_file_lines": 300,
+    "forbid_modules": ["LWP", "HTTP::Tiny", "Net::*", "DBI"],
+    "exclude_paths": [
+      "lib/Agentic/*.pm",
+      "lib/Rsnapshot/Command.pm"
+    ],
+    "layers": []
+  }
+}

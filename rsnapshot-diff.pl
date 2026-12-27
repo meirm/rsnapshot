@@ -23,6 +23,7 @@ taken by rsnapshot
 =cut
 
 use strict;
+use warnings;
 
 use constant DEBUG => 0;
 use Getopt::Std;

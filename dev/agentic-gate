@@ -1,0 +1,31 @@
+#!/bin/sh
+#
+# dev/agentic-gate -- the merge gate for this repository.
+#
+#   1. policy check for the existing scripts (policies/rsnapshot.json)
+#   2. strict policy check for new library modules (policies/rsnapshot-lib.json)
+#   3. the regression suite (dev/run-tests.sh)
+#
+# Usage: dev/agentic-gate [--no-tests]
+
+set -e
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+cd "$ROOT"
+
+echo "== policy: scripts (rsnapshot.json)"
+perl -Ilib dev/agentic-perl-lint --policy policies/rsnapshot.json --root . \
+	rsnapshot-program.pl rsnapshot-diff.pl
+
+echo "== policy: library modules (rsnapshot-lib.json)"
+if [ -d lib/Rsnapshot ] && [ -n "$(ls lib/Rsnapshot 2>/dev/null)" ]; then
+	perl -Ilib dev/agentic-perl-lint --policy policies/rsnapshot-lib.json --root . lib
+else
+	echo "no lib/Rsnapshot modules yet"
+fi
+
+if [ "$1" = "--no-tests" ]; then
+	exit 0
+fi
+
+echo "== regression suite"
+dev/run-tests.sh

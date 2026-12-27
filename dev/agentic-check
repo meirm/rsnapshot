@@ -1,0 +1,113 @@
+#!/usr/bin/env perl
+use strict;
+use warnings;
+use FindBin ();
+use lib "$FindBin::RealBin/../lib";
+
+use Getopt::Long qw(GetOptions);
+use Agentic::Architecture;
+
+my $policy   = 'default';
+my $root     = '.';
+my $test_dir = 't';
+my $skip_tests = 0;
+my $skip_lint  = 0;
+my $quiet      = 0;
+my $help       = 0;
+
+GetOptions(
+    'policy=s'   => \$policy,
+    'root=s'     => \$root,
+    'tests=s'    => \$test_dir,
+    'no-tests'   => \$skip_tests,
+    'no-lint'    => \$skip_lint,
+    'quiet'      => \$quiet,
+    'help|h'     => \$help,
+) or exit 2;
+
+if ($help) {
+    print <<"USAGE";
+Usage: agentic-check [options] [paths...]
+
+The verification gate: run every check that must pass before a commit.
+
+  1. architecture policy lint (agentic-perl-lint)
+  2. test suite (prove -r <tests>)
+
+Options:
+  --policy NAME|FILE   policy for the lint step [default: default]
+  --root DIR           project root [default: .]
+  --tests DIR          test directory passed to prove [default: t]
+  --quiet              only print the summary and failures
+  --no-lint            skip the lint step
+  --no-tests           skip the test step
+  -h, --help           this message
+
+Exit status: 0 everything passed, 1 something failed.
+USAGE
+    exit 0;
+}
+
+my @paths = @ARGV ? @ARGV : ('.');
+@paths = grep { -e $_ } @paths;
+@paths = ('.') unless @paths;
+
+my @steps;
+my $failed = 0;
+
+if ( !$skip_lint ) {
+    my $arch = Agentic::Architecture->new( policy => $policy, root => $root );
+    my @violations = $arch->check_paths(@paths);
+
+    if (@violations) {
+        print "ARCHITECTURE FAILED (policy: ", $arch->name, ")\n";
+        print $arch->report(@violations), "\n";
+        push @steps, [ 'architecture', 0, scalar @violations . ' violations' ];
+        $failed = 1;
+    }
+    else {
+        print "architecture ok (policy: ", $arch->name, ")\n" unless $quiet;
+        push @steps, [ 'architecture', 1, 'clean' ];
+    }
+}
+
+if ( !$skip_tests ) {
+    if ( !-d $test_dir ) {
+        print "tests: no $test_dir directory, skipped\n" unless $quiet;
+        push @steps, [ 'tests', 1, 'skipped (no directory)' ];
+    }
+    else {
+        print "tests: running prove -r $test_dir\n" unless $quiet;
+        my $pid = fork();
+        if ( !defined $pid ) {
+            die "agentic-check: fork failed: $!\n";
+        }
+        if ( !$pid ) {
+            chdir $root or exit 126;
+            if ($quiet) {
+                open my $devnull, '>', '/dev/null' or exit 127;
+                open STDOUT, '>&', $devnull;
+                open STDERR, '>&', $devnull;
+            }
+            exec( 'prove', '-r', $test_dir ) or exit 127;
+        }
+        waitpid $pid, 0;
+        my $status = $? >> 8;
+
+        if ($status) {
+            push @steps, [ 'tests', 0, "prove exited $status" ];
+            $failed = 1;
+        }
+        else {
+            push @steps, [ 'tests', 1, 'passed' ];
+        }
+    }
+}
+
+print "\n--- verification summary ---\n";
+for my $step (@steps) {
+    printf "%-14s %-6s %s\n", $step->[0], ( $step->[1] ? 'PASS' : 'FAIL' ), $step->[2];
+}
+print $failed ? "RESULT: NOT VERIFIED - do not commit\n" : "RESULT: VERIFIED\n";
+
+exit( $failed ? 1 : 0 );
