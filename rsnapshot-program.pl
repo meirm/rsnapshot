@@ -1603,23 +1603,8 @@ sub validate_config_file {
 		$loglevel = $default_loglevel;
 	}
 
-	# assemble rsync include/exclude args
-	if (defined($rsync_include_args)) {
-		if (!defined($config_vars{'rsync_long_args'})) {
-			$config_vars{'rsync_long_args'} = $default_rsync_long_args;
-		}
-		$config_vars{'rsync_long_args'} .= " $rsync_include_args";
-	}
+	_validate_include_args();
 
-	# assemble rsync include/exclude file args
-	if (defined($rsync_include_file_args)) {
-		if (!defined($config_vars{'rsync_long_args'})) {
-			$config_vars{'rsync_long_args'} = $default_rsync_long_args;
-		}
-		$config_vars{'rsync_long_args'} .= " $rsync_include_file_args";
-	}
-
-	###############################################
 	# NOW THAT THE CONFIG FILE HAS BEEN READ IN,  #
 	# DO A SANITY CHECK ON THE DATA WE PULLED OUT #
 	###############################################
@@ -1644,40 +1629,7 @@ sub validate_config_file {
 	# SINS OF OMISSION
 	# (things that should be in the config file that aren't)
 	#
-	# make sure config_version was set
-	if (!defined($config_vars{'config_version'})) {
-		print_err("config_version was not defined. rsnapshot can not continue.", 1);
-		syslog_err("config_version was not defined. rsnapshot can not continue.");
-		exit(1);
-	}
-
-	# make sure rsync was defined
-	if (!defined($config_vars{'cmd_rsync'})) {
-		print_err("cmd_rsync was not defined.", 1);
-		syslog_err("cmd_rsync was not defined.", 1);
-		exit(1);
-	}
-
-	# make sure we got a snapshot_root
-	if (!defined($config_vars{'snapshot_root'})) {
-		print_err("snapshot_root was not defined. rsnapshot can not continue.", 1);
-		syslog_err("snapshot_root was not defined. rsnapshot can not continue.");
-		exit(1);
-	}
-
-	# make sure we have at least one interval
-	if (0 == scalar(@intervals)) {
-		print_err("At least one backup level must be set. rsnapshot can not continue.", 1);
-		syslog_err("At least one backup level must be set. rsnapshot can not continue.");
-		exit(1);
-	}
-
-	# make sure we have at least one backup point
-	if (0 == scalar(@backup_points)) {
-		print_err("At least one backup point must be set. rsnapshot can not continue.", 1);
-		syslog_err("At least one backup point must be set. rsnapshot can not continue.");
-		exit(1);
-	}
+	_validate_required_directives();
 
 	# SINS OF CONFUSION
 	# (various, specific, undesirable interactions)
@@ -1696,38 +1648,7 @@ sub validate_config_file {
 		}
 	}
 
-	# make sure that the snapshot_root exists if no_create_root is set to 1
-	if (defined($config_vars{'no_create_root'})) {
-		if (1 == $config_vars{'no_create_root'}) {
-			if (!-d "$config_vars{'snapshot_root'}") {
-				if (-e "$config_vars{'snapshot_root'}") {
-					print_err("$config_vars{'snapshot_root'} is not a directory.", 1);
-				}
-				else {
-					my $snapshot_root = $config_vars{'snapshot_root'};
-
-					# Check parent directories until we find one that exists
-					while (!-e $snapshot_root) {
-						print_err("$snapshot_root does not exist.", 1);
-						$snapshot_root =~ m%(.*)/[^/]*%;
-						if (defined($1) && $1 ne $snapshot_root) {
-							$snapshot_root = $1;
-						}
-						else {
-							last;
-						}
-					}
-					if (-e $snapshot_root && !-d $snapshot_root) {
-						print_err("$snapshot_root is not a directory.", 1);
-						syslog_err("$snapshot_root is not a directory.");
-					}
-				}
-				print_err("rsnapshot refuses to create snapshot_root when no_create_root is enabled", 1);
-				syslog_err("rsnapshot refuses to create snapshot_root when no_create_root is enabled");
-				exit(1);
-			}
-		}
-	}
+	_validate_no_create_root();
 
 	# make sure that the user didn't call "sync" if sync_first isn't enabled
 	if (($cmd eq 'sync') && (!$config_vars{'sync_first'})) {
@@ -1736,89 +1657,204 @@ sub validate_config_file {
 		exit(1);
 	}
 
-	# make sure that the backup_script destination paths don't nuke data copied over for backup points
-	{
-		my @backup_dest        = ();
-		my @backup_script_dest = ();
+	_validate_destination_conflicts();
 
-		# remember where the destination paths are...
-		foreach my $bp_ref (@backup_points) {
+	return;
+}
 
-			# skip for backup_exec since it uses no destination
-			next if (defined($$bp_ref{'cmd'}));
 
-			# backup
-			if (defined($$bp_ref{'src'})) {
-				push(@backup_dest, $$bp_ref{'dest'});
+# folds include/exclude arguments into rsync_long_args
+sub _validate_include_args {
 
-				# backup_script
+		# assemble rsync include/exclude args
+		if (defined($rsync_include_args)) {
+			if (!defined($config_vars{'rsync_long_args'})) {
+				$config_vars{'rsync_long_args'} = $default_rsync_long_args;
 			}
-			elsif (defined($$bp_ref{'script'})) {
-				push(@backup_script_dest, $$bp_ref{'dest'});
-
-			}
-
-			# something else is wrong
-			else {
-				print_err("logic error in parse_config_file(): a backup point has no src and no script", 1);
-				syslog_err("logic error in parse_config_file(): a backup point has no src and no script");
-				exit(1);
-			}
+			$config_vars{'rsync_long_args'} .= " $rsync_include_args";
 		}
 
-		# loop through and check for conflicts between backup and backup_script destination paths
-		foreach my $b_dest (@backup_dest) {
-			foreach my $bs_dest (@backup_script_dest) {
-				if (defined($b_dest) && defined($bs_dest)) {
-					my $tmp_b  = $b_dest;
-					my $tmp_bs = $bs_dest;
+		# assemble rsync include/exclude file args
+		if (defined($rsync_include_file_args)) {
+			if (!defined($config_vars{'rsync_long_args'})) {
+				$config_vars{'rsync_long_args'} = $default_rsync_long_args;
+			}
+			$config_vars{'rsync_long_args'} .= " $rsync_include_file_args";
+		}
 
-					# add trailing slashes back in so similarly named directories don't match
-					# e.g., localhost/abc/ and localhost/ab/
-					$tmp_b  .= '/';
-					$tmp_bs .= '/';
+		###############################################
 
-					if ("$tmp_b" =~ m/^$tmp_bs/) {
+	return;
+}
 
-						# duplicate entries, stop here
-						print_err(
-							"destination conflict between \"$tmp_b\" and \"$tmp_bs\" in backup / backup_script entries", 1);
-						syslog_err(
-							"destination conflict between \"$tmp_b\" and \"$tmp_bs\" in backup / backup_script entries");
-						exit(1);
+# SINS OF OMISSION: the directives that must be present
+sub _validate_required_directives {
+
+		# make sure config_version was set
+		if (!defined($config_vars{'config_version'})) {
+			print_err("config_version was not defined. rsnapshot can not continue.", 1);
+			syslog_err("config_version was not defined. rsnapshot can not continue.");
+			exit(1);
+		}
+
+		# make sure rsync was defined
+		if (!defined($config_vars{'cmd_rsync'})) {
+			print_err("cmd_rsync was not defined.", 1);
+			syslog_err("cmd_rsync was not defined.", 1);
+			exit(1);
+		}
+
+		# make sure we got a snapshot_root
+		if (!defined($config_vars{'snapshot_root'})) {
+			print_err("snapshot_root was not defined. rsnapshot can not continue.", 1);
+			syslog_err("snapshot_root was not defined. rsnapshot can not continue.");
+			exit(1);
+		}
+
+		# make sure we have at least one interval
+		if (0 == scalar(@intervals)) {
+			print_err("At least one backup level must be set. rsnapshot can not continue.", 1);
+			syslog_err("At least one backup level must be set. rsnapshot can not continue.");
+			exit(1);
+		}
+
+		# make sure we have at least one backup point
+		if (0 == scalar(@backup_points)) {
+			print_err("At least one backup point must be set. rsnapshot can not continue.", 1);
+			syslog_err("At least one backup point must be set. rsnapshot can not continue.");
+			exit(1);
+		}
+
+	return;
+}
+
+# no_create_root means rsnapshot must not create the snapshot_root
+sub _validate_no_create_root {
+
+		# make sure that the snapshot_root exists if no_create_root is set to 1
+		if (defined($config_vars{'no_create_root'})) {
+			if (1 == $config_vars{'no_create_root'}) {
+				if (!-d "$config_vars{'snapshot_root'}") {
+					if (-e "$config_vars{'snapshot_root'}") {
+						print_err("$config_vars{'snapshot_root'} is not a directory.", 1);
 					}
-				}
-				else {
-					print_err("logic error in parse_config_file(): unique destination check failed unexpectedly", 1);
-					syslog_err("logic error in parse_config_file(): unique destination check failed unexpectedly");
+					else {
+						my $snapshot_root = $config_vars{'snapshot_root'};
+
+						# Check parent directories until we find one that exists
+						while (!-e $snapshot_root) {
+							print_err("$snapshot_root does not exist.", 1);
+							$snapshot_root =~ m%(.*)/[^/]*%;
+							if (defined($1) && $1 ne $snapshot_root) {
+								$snapshot_root = $1;
+							}
+							else {
+								last;
+							}
+						}
+						if (-e $snapshot_root && !-d $snapshot_root) {
+							print_err("$snapshot_root is not a directory.", 1);
+							syslog_err("$snapshot_root is not a directory.");
+						}
+					}
+					print_err("rsnapshot refuses to create snapshot_root when no_create_root is enabled", 1);
+					syslog_err("rsnapshot refuses to create snapshot_root when no_create_root is enabled");
 					exit(1);
 				}
 			}
 		}
 
-		# loop through and check for conflicts between different backup_scripts
-		for (my $i = 0; $i < scalar(@backup_script_dest); $i++) {
-			for (my $j = 0; $j < scalar(@backup_script_dest); $j++) {
-				if ($i != $j) {
-					my $path1 = $backup_script_dest[$i];
-					my $path2 = $backup_script_dest[$j];
+	return;
+}
 
-					# add trailing slashes back in so similarly named directories don't match
-					# e.g., localhost/abc/ and localhost/ab/
-					$path1 .= '/';
-					$path2 .= '/';
+# a backup and a backup_script must not write into the same destination
+sub _validate_destination_conflicts {
 
-					if (("$path1" =~ m/^$path2/) or ("$path2" =~ m/^$path1/)) {
-						print_err(
-							"destination conflict between \"$path1\" and \"$path2\" in multiple backup_script entries", 1);
-						syslog_err(
-							"destination conflict between \"$path1\" and \"$path2\" in multiple backup_script entries");
+		# make sure that the backup_script destination paths don't nuke data copied over for backup points
+		{
+			my @backup_dest        = ();
+			my @backup_script_dest = ();
+
+			# remember where the destination paths are...
+			foreach my $bp_ref (@backup_points) {
+
+				# skip for backup_exec since it uses no destination
+				next if (defined($$bp_ref{'cmd'}));
+
+				# backup
+				if (defined($$bp_ref{'src'})) {
+					push(@backup_dest, $$bp_ref{'dest'});
+
+					# backup_script
+				}
+				elsif (defined($$bp_ref{'script'})) {
+					push(@backup_script_dest, $$bp_ref{'dest'});
+
+				}
+
+				# something else is wrong
+				else {
+					print_err("logic error in parse_config_file(): a backup point has no src and no script", 1);
+					syslog_err("logic error in parse_config_file(): a backup point has no src and no script");
+					exit(1);
+				}
+			}
+
+			# loop through and check for conflicts between backup and backup_script destination paths
+			foreach my $b_dest (@backup_dest) {
+				foreach my $bs_dest (@backup_script_dest) {
+					if (defined($b_dest) && defined($bs_dest)) {
+						my $tmp_b  = $b_dest;
+						my $tmp_bs = $bs_dest;
+
+						# add trailing slashes back in so similarly named directories don't match
+						# e.g., localhost/abc/ and localhost/ab/
+						$tmp_b  .= '/';
+						$tmp_bs .= '/';
+
+						if ("$tmp_b" =~ m/^$tmp_bs/) {
+
+							# duplicate entries, stop here
+							print_err(
+								"destination conflict between \"$tmp_b\" and \"$tmp_bs\" in backup / backup_script entries", 1);
+							syslog_err(
+								"destination conflict between \"$tmp_b\" and \"$tmp_bs\" in backup / backup_script entries");
+							exit(1);
+						}
+					}
+					else {
+						print_err("logic error in parse_config_file(): unique destination check failed unexpectedly", 1);
+						syslog_err("logic error in parse_config_file(): unique destination check failed unexpectedly");
 						exit(1);
 					}
 				}
 			}
+
+			# loop through and check for conflicts between different backup_scripts
+			for (my $i = 0; $i < scalar(@backup_script_dest); $i++) {
+				for (my $j = 0; $j < scalar(@backup_script_dest); $j++) {
+					if ($i != $j) {
+						my $path1 = $backup_script_dest[$i];
+						my $path2 = $backup_script_dest[$j];
+
+						# add trailing slashes back in so similarly named directories don't match
+						# e.g., localhost/abc/ and localhost/ab/
+						$path1 .= '/';
+						$path2 .= '/';
+
+						if (("$path1" =~ m/^$path2/) or ("$path2" =~ m/^$path1/)) {
+							print_err(
+								"destination conflict between \"$path1\" and \"$path2\" in multiple backup_script entries", 1);
+							syslog_err(
+								"destination conflict between \"$path1\" and \"$path2\" in multiple backup_script entries");
+							exit(1);
+						}
+					}
+				}
+			}
 		}
-	}
+
+	return;
 }
 
 # accepts a string of options
@@ -1826,235 +1862,164 @@ sub validate_config_file {
 # returns undef if there is an invalid option
 #
 # this is for individual backup points only
+# per-backup-point options: which names are known, how their value is
+# validated, and how include/exclude are folded into rsync_long_args
+my @BACKUP_OPT_DISABLED = qw(cmd_preexec cmd_postexec cmd_ssh cmd_rsync verbose loglevel);
+
+my %BACKUP_OPT_VALIDATE = (
+	one_fs => sub {
+		my ($value) = @_;
+		return Rsnapshot::Value::is_boolean($value) ? 1 : 0;
+	},
+	rsync_short_args => sub {
+		my ($value) = @_;
+		return 1 if 0 != Rsnapshot::Value::is_valid_rsync_short_args($value);
+		print_err("rsync_short_args \"$value\" not in correct format", 2);
+		return 0;
+	},
+	include_file => sub { return _backup_opt_check_file( 'include_file', $_[0] ) },
+	exclude_file => sub { return _backup_opt_check_file( 'exclude_file', $_[0] ) },
+);
+
+my %BACKUP_OPT_COERCE = (
+	include => sub {
+		my ( $value, $parsed, $state ) = @_;
+		$state->{include_args} = _append_arg( $state->{include_args}, "--include=$value" );
+		delete $parsed->{include};
+		return;
+	},
+	exclude => sub {
+		my ( $value, $parsed, $state ) = @_;
+		$state->{include_args} = _append_arg( $state->{include_args}, "--exclude=$value" );
+		delete $parsed->{exclude};
+		return;
+	},
+	include_file => sub {
+		my ( $value, $parsed, $state ) = @_;
+		$state->{include_file_args} = _append_arg( $state->{include_file_args}, "--include-from=$value" );
+		delete $parsed->{include_file};
+		return;
+	},
+	exclude_file => sub {
+		my ( $value, $parsed, $state ) = @_;
+		$state->{include_file_args} = _append_arg( $state->{include_file_args}, "--exclude-from=$value" );
+		delete $parsed->{exclude_file};
+		return;
+	},
+);
+
+# appends one argument to an accumulating argument string
+sub _append_arg {
+	my ( $current, $arg ) = @_;
+	return defined $current ? "$current $arg" : $arg;
+}
+
+# common checks for include_file / exclude_file
+sub _backup_opt_check_file {
+	my ( $name, $value ) = @_;
+
+	if ( 0 == Rsnapshot::Path::is_real_local_abs_path($value) ) {
+		print_err("$name $value must be a valid absolute path", 2);
+		return 0;
+	}
+	if ( 1 == Rsnapshot::Path::is_directory_traversal($value) ) {
+		print_err("Directory traversal attempted in $value", 2);
+		return 0;
+	}
+	if ( (-e "$value") && (!-f "$value") ) {
+		print_err("$name $value exists, but is not a file", 2);
+		return 0;
+	}
+	if ( !-r "$value" ) {
+		print_err("$name $value exists, but is not readable", 2);
+		return 0;
+	}
+
+	return 1;
+}
+
+# splits one "name=value" (optionally "+name=value") pair and normalises it
+sub _backup_opt_pair {
+	my $pair = shift;
+
+	my $additive = 0;
+	if ( $pair =~ /^\+/ ) {
+		$additive = 1;
+		$pair =~ s/^.//;
+	}
+
+	my ( $name, $value ) = split( /=/, $pair, 2 );
+	return () unless defined($name) && defined($value);
+
+	$name  =~ s/\s+//go;
+	$value =~ s/^\s{0,}//o;
+	$value =~ s/\s{0,}$//o;
+
+	return ( $name, $value, $additive );
+}
+
+# folds the include/exclude arguments into rsync_long_args
+sub _merge_include_args {
+	my ( $parsed, $state ) = @_;
+
+	my $include_args      = $state->{include_args};
+	my $include_file_args = $state->{include_file_args};
+
+	return unless defined($include_args) || defined($include_file_args);
+
+	if ( !defined( $parsed->{rsync_long_args} ) ) {
+		$parsed->{rsync_long_args} = defined( $config_vars{'rsync_long_args'} )
+			? $config_vars{'rsync_long_args'}
+			: $default_rsync_long_args;
+	}
+
+	$parsed->{rsync_long_args} .= " $include_args"      if defined $include_args;
+	$parsed->{rsync_long_args} .= " $include_file_args" if defined $include_file_args;
+
+	return;
+}
+
 sub parse_backup_opts {
 	my $opts_str = shift(@_);
-	my @pairs;
-	my %parsed_opts;
-
-	# pre-buffer extra rsync arguments
-	my $rsync_include_args      = undef;
-	my $rsync_include_file_args = undef;
 
 	# make sure we got something (it's quite likely that we didn't)
-	if (!defined($opts_str)) { return (undef); }
-	if (!$opts_str)          { return (undef); }
+	return (undef) unless defined($opts_str);
+	return (undef) unless $opts_str;
 
-	# split on commas first
-	@pairs = split(/,/, $opts_str);
+	my %parsed_opts;
+	my %state = ( include_args => undef, include_file_args => undef );
 
-	# then loop through and split on equals
-	foreach my $pair (@pairs) {
-		my $additive;
-		if ($pair =~ /^\+/) {
-			$additive = 1;
-			$pair =~ s/^.//;
-		}
-		else {
-			$additive = 0;
-		}
+	# split on commas, then split each pair on the first equals
+	for my $pair ( split( /,/, $opts_str ) ) {
+		my ( $name, $value, $additive ) = _backup_opt_pair($pair);
+		return (undef) unless defined $name;
 
-		my ($name, $value) = split(/=/, $pair, 2);
-		if (!defined($name) or !defined($value)) {
-			return (undef);
-		}
+		$parsed_opts{ ( $additive ? 'extra_' : '' ) . $name } = $value;
 
-		# parameters can't have spaces in them
-		$name =~ s/\s+//go;
+		return (undef) if grep { $_ eq $name } @BACKUP_OPT_DISABLED;
+		return (undef) unless _backup_opt_valid( $name, $value, \%parsed_opts );
 
-		# strip whitespace from both ends
-		$value =~ s/^\s{0,}//o;
-		$value =~ s/\s{0,}$//o;
-
-		# ok, it's a name/value pair and it's ready for more validation
-		if ($additive) {
-			$parsed_opts{'extra_' . $name} = $value;
-		}
-		else {
-			$parsed_opts{$name} = $value;
-		}
-
-		# VALIDATE ARGS
-		# one_fs
-		if ($name eq 'one_fs') {
-			if (!Rsnapshot::Value::is_boolean($parsed_opts{'one_fs'})) {
-				return (undef);
-			}
-
-			# rsync_short_args
-		}
-		elsif ($name eq 'rsync_short_args') {
-
-			# must be in the format '-abcde'
-			if (0 == Rsnapshot::Value::is_valid_rsync_short_args($value)) {
-				print_err("rsync_short_args \"$value\" not in correct format", 2);
-				return (undef);
-			}
-
-			# rsync_long_args
-		}
-		elsif ($name eq 'rsync_long_args') {
-
-			# pass unchecked
-
-			# ssh_args
-		}
-		elsif ($name eq 'ssh_args') {
-
-			# pass unchecked
-
-			# lvm args
-		}
-		elsif ($name =~ m/^linux_lvm_(vgpath|snapshotname|snapshotsize|mountpath)$/) {
-
-			# pass unchecked
-
-			# include
-		}
-		elsif ($name eq 'include') {
-
-			# don't validate contents
-			# coerce into rsync_include_args
-			# then remove the "include" key/value pair
-			if (!defined($rsync_include_args)) {
-				$rsync_include_args = "--include=$parsed_opts{'include'}";
-			}
-			else {
-				$rsync_include_args .= " --include=$parsed_opts{'include'}";
-			}
-
-			delete($parsed_opts{'include'});
-
-			# exclude
-		}
-		elsif ($name eq 'exclude') {
-
-			# don't validate contents
-			# coerce into rsync_include_args
-			# then remove the "include" key/value pair
-			if (!defined($rsync_include_args)) {
-				$rsync_include_args = "--exclude=$parsed_opts{'exclude'}";
-			}
-			else {
-				$rsync_include_args .= " --exclude=$parsed_opts{'exclude'}";
-			}
-
-			delete($parsed_opts{'exclude'});
-
-			# include_file
-		}
-		elsif ($name eq 'include_file') {
-
-			# verify that this file exists and is readable
-			if (0 == Rsnapshot::Path::is_real_local_abs_path($value)) {
-				print_err("include_file $value must be a valid absolute path", 2);
-				return (undef);
-			}
-			elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
-				print_err("Directory traversal attempted in $value", 2);
-				return (undef);
-			}
-			elsif ((-e "$value") && (!-f "$value")) {
-				print_err("include_file $value exists, but is not a file", 2);
-				return (undef);
-			}
-			elsif (!-r "$value") {
-				print_err("include_file $value exists, but is not readable", 2);
-				return (undef);
-			}
-
-			# coerce into rsync_include_file_args
-			# then remove the "include_file" key/value pair
-			if (!defined($rsync_include_file_args)) {
-				$rsync_include_file_args = "--include-from=$parsed_opts{'include_file'}";
-			}
-			else {
-				$rsync_include_file_args .= " --include-from=$parsed_opts{'include_file'}";
-			}
-
-			delete($parsed_opts{'include_file'});
-
-			# exclude_file
-		}
-		elsif ($name eq 'exclude_file') {
-
-			# verify that this file exists and is readable
-			if (0 == Rsnapshot::Path::is_real_local_abs_path($value)) {
-				print_err("exclude_file $value must be a valid absolute path", 2);
-				return (undef);
-			}
-			elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
-				print_err("Directory traversal attempted in $value", 2);
-				return (undef);
-			}
-			elsif ((-e "$value") && (!-f "$value")) {
-				print_err("exclude_file $value exists, but is not a file", 2);
-				return (undef);
-			}
-			elsif (!-r "$value") {
-				print_err("exclude_file $value exists, but is not readable", 2);
-				return (undef);
-			}
-
-			# coerce into rsync_include_file_args
-			# then remove the "exclude_file" key/value pair
-			if (!defined($rsync_include_file_args)) {
-				$rsync_include_file_args = "--exclude-from=$parsed_opts{'exclude_file'}";
-			}
-			else {
-				$rsync_include_file_args .= " --exclude-from=$parsed_opts{'exclude_file'}";
-			}
-
-			delete($parsed_opts{'exclude_file'});
-
-			# Not (yet?) implemented as per-backup-point options
-		}
-		elsif ($name eq 'cmd_preexec'
-			|| $name eq 'cmd_postexec'
-			|| $name eq 'cmd_ssh'
-			|| $name eq 'cmd_rsync'
-			|| $name eq 'verbose'
-			|| $name eq 'loglevel') {
-			print_err("$name is not implemented as a per-backup-point option in this version of rsnapshot", 2);
-			return (undef);
-
-		}
-
-		# if we don't know about it, it doesn't exist
-		else {
-			return (undef);
-		}
+		my $coerce = $BACKUP_OPT_COERCE{$name};
+		$coerce->( $value, \%parsed_opts, \%state ) if $coerce;
 	}
 
-	# merge rsync_include_args and rsync_file_include_args in with either $default_rsync_long_args
-	# or $parsed_opts{'rsync_long_args'}
-	if (defined($rsync_include_args) or defined($rsync_include_file_args)) {
+	_merge_include_args( \%parsed_opts, \%state );
 
-		# if we never defined rsync_long_args, populate it with the global default
-		if (!defined($parsed_opts{'rsync_long_args'})) {
-			if (defined($config_vars{'rsync_long_args'})) {
-				$parsed_opts{'rsync_long_args'} = $config_vars{'rsync_long_args'};
-			}
-			else {
-				$parsed_opts{'rsync_long_args'} = $default_rsync_long_args;
-			}
-		}
+	return %parsed_opts ? ( \%parsed_opts ) : (undef);
+}
 
-		# now we have something in our local rsync_long_args
-		# let's concatenate the include/exclude/file stuff to it
-		if (defined($rsync_include_args)) {
-			$parsed_opts{'rsync_long_args'} .= " $rsync_include_args";
-		}
-		if (defined($rsync_include_file_args)) {
-			$parsed_opts{'rsync_long_args'} .= " $rsync_include_file_args";
-		}
+# validates one option value; a name without a validator is accepted as is
+sub _backup_opt_valid {
+	my ( $name, $value, $parsed_ref ) = @_;
+
+	if ( $name eq 'include' || $name eq 'exclude' ) {
+		$parsed_ref->{$name} = $value;    # coerce() reads it from here
 	}
 
-	# if we got anything, return it as an array_ref
-	if (%parsed_opts) {
-		return (\%parsed_opts);
-	}
+	my $validator = $BACKUP_OPT_VALIDATE{$name};
+	return 1 unless $validator;
 
-	return (undef);
+	return $validator->($value);
 }
 
 # accepts line number, errstr
@@ -5597,230 +5562,182 @@ sub sync_if_different {
 # "copies" everything from src to dest, mainly using hard links
 # called only from sync_if_different()
 # returns 1 on success, 0 if any failures occur
+# copies anything different from $src into $dest, recursively, hard linking
+# files and recreating symlinks
 sub sync_cp_src_dest {
-	my $src    = shift(@_);
-	my $dest   = shift(@_);
-	my $dh     = undef;
-	my $result = 0;
-	my $retval = 1;           # return code for this subroutine
+	my $src  = shift(@_);
+	my $dest = shift(@_);
 
 	# make sure we were passed two arguments
-	if (!defined($src))  { return (0); }
-	if (!defined($dest)) { return (0); }
+	if ( !defined($src) )  { return (0); }
+	if ( !defined($dest) ) { return (0); }
 
 	# make sure we have a source directory
-	if (!-d "$src") {
+	if ( !-d "$src" ) {
 		print_err("sync_if_different() needs a valid source directory as its first argument", 2);
 		return (0);
 	}
 
-	# strip trailing slashes off the directories,
-	# since we'll add them back on later
+	# strip trailing slashes off the directories, since we'll add them back on later
 	$src  = Rsnapshot::Path::remove_trailing_slash($src);
 	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
 
-	# LSTAT SRC
 	my $st = lstat("$src");
-	if (!defined($st)) {
+	if ( !defined($st) ) {
 		print_err("Could not lstat(\"$src\")", 2);
 		return (0);
 	}
 
-	# MKDIR DEST (AND SET MODE)
-	if (!-d "$dest") {
+	return (0) unless _cp_prepare_dest( $src, $dest, $st );
 
-		# check to make sure we don't have something here that's not a directory
-		if (-e "$dest") {
-			$result = unlink("$dest");
-			if (0 == $result) {
+	my $dh = new DirHandle("$src");
+	unless ( defined($dh) ) {
+		return (1);
+	}
+
+	for my $node ( $dh->read() ) {
+		next if ( $node =~ m/^\.\.?$/o );
+		return (0) unless _cp_one_node( $src, $dest, $node );
+	}
+
+	$dh->close();
+	return (1);
+}
+
+# makes sure $dest exists as a directory with the mode, owner and group of $st
+sub _cp_prepare_dest {
+	my ( $src, $dest, $st ) = @_;
+
+	if ( !-d "$dest" ) {
+		if ( -e "$dest" ) {
+			if ( 0 == unlink("$dest") ) {
 				print_err("Warning! Could not unlink(\"$dest\")", 2);
 				return (0);
 			}
 		}
 
-		# create the directory
-		$result = mkdir("$dest", $st->mode);
-		if (!$result) {
+		if ( !mkdir( "$dest", $st->mode ) ) {
 			print_err("Warning! Could not mkdir(\"$dest\", $st->mode);", 2);
 			return (0);
 		}
 	}
 
-	# CHOWN DEST (if root)
-	if (0 == $<) {
-
-		# make sure destination is not a symlink (should never happen because of unlink() above)
-		if (!-l "$dest") {
-			$result = safe_chown($st->uid, $st->gid, "$dest");
-			if (!$result) {
-				print_err("Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");", 2);
-				return (0);
-			}
+	# only root may chown; a symlink is never chowned (it was unlinked above)
+	if ( 0 == $< && !-l "$dest" ) {
+		if ( !safe_chown( $st->uid, $st->gid, "$dest" ) ) {
+			print_err( "Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");", 2 );
+			return (0);
 		}
 	}
-
-	# copy anything different from src into dest
-	$dh = new DirHandle("$src");
-	if (defined($dh)) {
-		my @nodes = $dh->read();
-
-		# loop through all nodes in this dir
-		foreach my $node (@nodes) {
-
-			# skip '.' and '..'
-			next if ($node =~ m/^\.\.?$/o);
-
-			# if it's a symlink, create the link
-			# this check must be done before dir and file because it will
-			# pretend to be a file or a directory as well as a symlink
-			if (-l "$src/$node") {
-
-				# nuke whatever is in the destination, since we'd have to recreate the symlink anyway
-				# and a real file or directory will be in our way
-				# symlinks pretend to be directories, which is why we check it the way that we do
-				if (-e "$dest/$node") {
-					if ((-l "$dest/$node") or (!-d "$dest/$node")) {
-						$result = unlink("$dest/$node");
-						if (0 == $result) {
-							print_err("Warning! Could not unlink(\"$dest/$node\")", 2);
-							next;
-						}
-
-					}
-
-					# nuke the destination directory
-					else {
-						$result = rm_rf("$dest/$node");
-						if (0 == $result) {
-							print_err("Could not rm_rf(\"$dest/$node\")", 2);
-							next;
-						}
-					}
-				}
-
-				$result = copy_symlink("$src/$node", "$dest/$node");
-				if (0 == $result) {
-					print_err("Warning! copy_symlink(\"$src/$node\", \"$dest/$node\") failed", 2);
-					return (0);
-				}
-
-			}
-
-			# if it's a directory, recurse!
-			elsif (-d "$src/$node") {
-
-				# if the destination exists but isn't a directory, delete it
-				if (-e "$dest/$node") {
-
-					# a symlink might claim to be a directory, so check for that first
-					if ((-l "$dest/$node") or (!-d "$dest/$node")) {
-						$result = unlink("$dest/$node");
-						if (0 == $result) {
-							print_err("Warning! unlink(\"$dest/$node\") failed", 2);
-							next;
-						}
-					}
-				}
-
-				# ok, dest is a real directory or it isn't there yet, go recurse
-				$result = sync_cp_src_dest("$src/$node", "$dest/$node");
-				if (!$result) {
-					print_err("Warning! Recursion error in sync_cp_src_dest(\"$src/$node\", \"$dest/$node\")", 2);
-				}
-
-			}
-
-			# if it's a file...
-			elsif (-f "$src/$node") {
-
-				# if dest is a symlink, we need to remove it first
-				if (-l "$dest/$node") {
-					$result = unlink("$dest/$node");
-					if (0 == $result) {
-						print_err("Warning! unlink(\"$dest/$node\") failed", 2);
-						next;
-					}
-				}
-
-				# if dest is a directory, we need to wipe it out first
-				if (-d "$dest/$node") {
-					$result = rm_rf("$dest/$node");
-					if (0 == $result) {
-						print_err("Could not rm_rf(\"$dest/$node\")", 2);
-						return (0);
-					}
-				}
-
-				# if dest (still) exists, check for differences
-				if (-e "$dest/$node") {
-
-					# if they are different, unlink dest and link src to dest
-					if (1 == file_diff("$src/$node", "$dest/$node")) {
-						$result = unlink("$dest/$node");
-						if (0 == $result) {
-							print_err("Warning! unlink(\"$dest/$node\") failed", 2);
-							next;
-						}
-						$result = link("$src/$node", "$dest/$node");
-						if (0 == $result) {
-							print_err("Warning! link(\"$src/$node\", \"$dest/$node\") failed", 2);
-							next;
-						}
-
-					}
-
-					# if they are the same, just leave dest alone
-					else {
-						next;
-					}
-
-				}
-
-				# ok, dest doesn't exist. just link src to dest
-				else {
-					$result = link("$src/$node", "$dest/$node");
-					if (0 == $result) {
-						print_err("Warning! link(\"$src/$node\", \"$dest/$node\") failed", 2);
-					}
-				}
-
-			}
-
-			# FIFO
-			elsif (-p "$src/$node") {
-				print_err("Warning! Ignoring FIFO $src/$node", 2);
-
-			}
-
-			# SOCKET
-			elsif (-S "$src/$node") {
-				print_err("Warning! Ignoring socket: $src/$node", 2);
-
-			}
-
-			# BLOCK DEVICE
-			elsif (-b "$src/$node") {
-				print_err("Warning! Ignoring special block file: $src/$node", 2);
-
-			}
-
-			# CHAR DEVICE
-			elsif (-c "$src/$node") {
-				print_err("Warning! Ignoring special character file: $src/$node", 2);
-			}
-		}
-	}
-
-	# close open dir handle
-	if (defined($dh)) { $dh->close(); }
-	undef($dh);
 
 	return (1);
 }
 
-# accepts src, dest
-# deletes everything from dest that isn't in src also
-# called only from sync_if_different()
+# dispatches one directory entry to the handler for its type; returns 0 to
+# abort the whole copy, 1 to continue with the next entry
+sub _cp_one_node {
+	my ( $src, $dest, $node ) = @_;
+
+	# -l comes before -d and -f: a symlink also claims to be one of those
+	return _cp_node_symlink( $src, $dest, $node ) if -l "$src/$node";
+	return _cp_node_dir( $src, $dest, $node ) if -d "$src/$node";
+	return _cp_node_file( $src, $dest, $node ) if -f "$src/$node";
+
+	_cp_node_special( $src, $dest, $node );
+	return 1;
+}
+
+sub _cp_node_symlink {
+	my ( $src, $dest, $node ) = @_;
+
+	# nuke whatever is in the destination: a real file or directory is in the way
+	if ( -e "$dest/$node" ) {
+		if ( (-l "$dest/$node") || (!-d "$dest/$node") ) {
+			if ( 0 == unlink("$dest/$node") ) {
+				print_err("Warning! Could not unlink(\"$dest/$node\")", 2);
+				return 1;
+			}
+		}
+		elsif ( 0 == rm_rf("$dest/$node") ) {
+			print_err("Could not rm_rf(\"$dest/$node\")", 2);
+			return 1;
+		}
+	}
+
+	if ( 0 == copy_symlink( "$src/$node", "$dest/$node" ) ) {
+		print_err("Warning! copy_symlink(\"$src/$node\", \"$dest/$node\") failed", 2);
+		return 0;
+	}
+
+	return 1;
+}
+
+sub _cp_node_dir {
+	my ( $src, $dest, $node ) = @_;
+
+	# a symlink might claim to be a directory, so check for that first
+	if ( -e "$dest/$node" ) {
+		if ( (-l "$dest/$node") || (!-d "$dest/$node") ) {
+			if ( 0 == unlink("$dest/$node") ) {
+				print_err("Warning! unlink(\"$dest/$node\") failed", 2);
+				return 1;
+			}
+		}
+	}
+
+	if ( !sync_cp_src_dest( "$src/$node", "$dest/$node" ) ) {
+		print_err("Warning! Recursion error in sync_cp_src_dest(\"$src/$node\", \"$dest/$node\")", 2);
+	}
+
+	return 1;
+}
+
+sub _cp_node_file {
+	my ( $src, $dest, $node ) = @_;
+
+	# a symlink or a directory in the destination is in the way: remove it
+	if ( -l "$dest/$node" ) {
+		if ( 0 == unlink("$dest/$node") ) {
+			print_err("Warning! unlink(\"$dest/$node\") failed", 2);
+			return 1;
+		}
+	}
+
+	if ( -d "$dest/$node" ) {
+		if ( 0 == rm_rf("$dest/$node") ) {
+			print_err("Could not rm_rf(\"$dest/$node\")", 2);
+			return 0;
+		}
+	}
+
+	if ( -e "$dest/$node" ) {
+		# identical files are left alone; different ones are replaced by a link
+		return 1 if 1 != file_diff( "$src/$node", "$dest/$node" );
+
+		if ( 0 == unlink("$dest/$node") ) {
+			print_err("Warning! unlink(\"$dest/$node\") failed", 2);
+			return 1;
+		}
+	}
+
+	if ( 0 == link( "$src/$node", "$dest/$node" ) ) {
+		print_err("Warning! link(\"$src/$node\", \"$dest/$node\") failed", 2);
+	}
+
+	return 1;
+}
+
+sub _cp_node_special {
+	my ( $src, $dest, $node ) = @_;
+
+	print_err("Warning! Ignoring FIFO $src/$node", 2)                  if -p "$src/$node";
+	print_err("Warning! Ignoring socket: $src/$node", 2)               if -S "$src/$node";
+	print_err("Warning! Ignoring special block file: $src/$node", 2)   if -b "$src/$node";
+	print_err("Warning! Ignoring special character file: $src/$node", 2) if -c "$src/$node";
+
+	return;
+}
+
 sub sync_rm_dest {
 	my $src    = shift(@_);
 	my $dest   = shift(@_);

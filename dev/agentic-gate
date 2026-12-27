@@ -23,6 +23,9 @@ else
 	echo "no lib/Rsnapshot modules yet"
 fi
 
+echo "== structure (no nested sub definitions)"
+perl -Ilib dev/check-structure rsnapshot-program.pl rsnapshot-diff.pl
+
 if [ "$1" = "--no-tests" ]; then
 	exit 0
 fi

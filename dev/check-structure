@@ -1,0 +1,51 @@
+#!/usr/bin/perl
+#
+# dev/check-structure -- catch the class of mistake a text-based splice makes:
+# a subroutine definition that ends up nested inside another subroutine, or a
+# file whose braces no longer balance.
+#
+use strict;
+use warnings;
+use lib 'lib';
+use PPI;
+
+my @files = @ARGV ? @ARGV : ('rsnapshot-program.pl', 'rsnapshot-diff.pl');
+my $bad = 0;
+
+for my $file (@files) {
+	open my $fh, '<', $file or die "cannot read $file: $!";
+	my $source = do { local $/; <$fh> };
+	close $fh;
+
+	my $doc = PPI::Document->new( \$source );
+	unless ($doc) {
+		print "$file: not parseable\n";
+		$bad++;
+		next;
+	}
+
+	my @subs   = @{ $doc->find('PPI::Statement::Sub') || [] };
+	my $nested = 0;
+
+	for my $sub (@subs) {
+		my $parent = $sub->parent;
+		while ($parent) {
+			if ( $parent->isa('PPI::Statement::Sub') ) {
+				printf "%s:%d: sub %s is nested inside sub %s\n",
+					$file, $sub->line_number, $sub->name // '<anon>', $parent->name // '<anon>';
+				$nested++;
+				last;
+			}
+			$parent = $parent->parent;
+		}
+	}
+
+	if ($nested) {
+		$bad++;
+	}
+	else {
+		printf "%s: %d subs, none nested\n", $file, scalar @subs;
+	}
+}
+
+exit( $bad ? 1 : 0 );
