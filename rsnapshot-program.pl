@@ -200,6 +200,36 @@ $SIG{'PIPE'} = sub {
 	);
 };
 
+my %CONFIG_DIRECTIVE = (
+	backup => \&_cfg_directive_backup,
+	backup_exec => \&_cfg_directive_backup_exec,
+	backup_script => \&_cfg_directive_backup_script,
+	config_version => \&_cfg_directive_config_version,
+	du_args => \&_cfg_directive_du_args,
+	exclude => \&_cfg_directive_exclude,
+	exclude_file => \&_cfg_directive_exclude_file,
+	include => \&_cfg_directive_include,
+	include_conf => \&_cfg_directive_include_conf,
+	include_file => \&_cfg_directive_include_file,
+	interval => \&_cfg_directive_interval,
+	link_dest => \&_cfg_directive_link_dest,
+	lockfile => \&_cfg_directive_lockfile,
+	logfile => \&_cfg_directive_logfile,
+	loglevel => \&_cfg_directive_loglevel,
+	no_create_root => \&_cfg_directive_no_create_root,
+	one_fs => \&_cfg_directive_one_fs,
+	rsync_long_args => \&_cfg_directive_rsync_long_args,
+	rsync_numtries => \&_cfg_directive_rsync_numtries,
+	rsync_short_args => \&_cfg_directive_rsync_short_args,
+	rsync_wait_between_tries => \&_cfg_directive_rsync_wait_between_tries,
+	snapshot_root => \&_cfg_directive_snapshot_root,
+	ssh_args => \&_cfg_directive_ssh_args,
+	stop_on_stale_lockfile => \&_cfg_directive_stop_on_stale_lockfile,
+	sync_first => \&_cfg_directive_sync_first,
+	use_lazy_deletes => \&_cfg_directive_use_lazy_deletes,
+	verbose => \&_cfg_directive_verbose,
+);
+
 ########################################
 ###      CORE PROGRAM STRUCTURE      ###
 ########################################
@@ -522,6 +552,875 @@ sub parse_cmd_line_opts {
 # returns no value
 # this subroutine parses the config file (rsnapshot.conf)
 #
+sub _cfg_directive_backup {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		my $src      = $value;     # source directory
+		my $dest     = $value2;    # dest directory
+		my $opt_str  = $value3;    # option string from this backup point
+		my $opts_ref = undef;      # array_ref to hold parsed opts
+
+		if (!defined($config_vars{'snapshot_root'})) {
+			config_err($file_line_num, "$line - snapshot_root needs to be defined before backup points");
+		return $line_syntax_ok;
+		}
+
+		if (!defined($src)) {
+			config_err($file_line_num, "$line - no source path specified for backup point");
+		return $line_syntax_ok;
+		}
+
+		if (!defined($dest) || $dest eq "") {
+			config_err($file_line_num, "$line - no destination path specified for backup point");
+		return $line_syntax_ok;
+		}
+
+		# make sure we aren't traversing directories
+		if (Rsnapshot::Path::is_directory_traversal($src)) {
+			config_err($file_line_num, "$line - Directory traversal attempted in $src");
+		return $line_syntax_ok;
+		}
+		if (Rsnapshot::Path::is_directory_traversal($dest)) {
+			config_err($file_line_num, "$line - Directory traversal attempted in $dest");
+		return $line_syntax_ok;
+		}
+
+		# validate source path
+		#
+		# local absolute?
+		if (Rsnapshot::Path::is_real_local_abs_path($src)) {
+		$line_syntax_ok = 1;
+
+			# syntactically valid remote ssh?
+		}
+		elsif (Rsnapshot::Path::is_ssh_path($src)) {
+
+			# if it's an ssh path, make sure we have ssh
+			if (!defined($config_vars{'cmd_ssh'})) {
+				config_err($file_line_num, "$line - Cannot handle $src, cmd_ssh not defined in $config_file");
+		return $line_syntax_ok;
+			}
+		$line_syntax_ok = 1;
+
+			# if it's anonymous rsync, we're ok
+		}
+		elsif (Rsnapshot::Path::is_anon_rsync_path($src)) {
+		$line_syntax_ok = 1;
+
+			# check for cwrsync
+		}
+		elsif (Rsnapshot::Path::is_cwrsync_path($src)) {
+		$line_syntax_ok = 1;
+
+			# check for lvm
+		}
+		elsif (Rsnapshot::Path::is_linux_lvm_path($src)) {
+
+			# if it's an lvm path, make sure we have lvm commands and arguments
+			if (!defined($config_vars{'linux_lvm_cmd_lvcreate'})) {
+				config_err($file_line_num,
+					"$line - Cannot handle $src, linux_lvm_cmd_lvcreate not defined in $config_file");
+		return $line_syntax_ok;
+			}
+			if (!defined($config_vars{'linux_lvm_cmd_lvremove'})) {
+				config_err($file_line_num,
+					"$line - Cannot handle $src, linux_lvm_cmd_lvremove not defined in $config_file");
+		return $line_syntax_ok;
+			}
+			if (!defined($config_vars{'linux_lvm_cmd_mount'})) {
+				config_err($file_line_num,
+					"$line - Cannot handle $src, linux_lvm_cmd_mount not defined in $config_file");
+		return $line_syntax_ok;
+			}
+			if (!defined($config_vars{'linux_lvm_cmd_umount'})) {
+				config_err($file_line_num,
+					"$line - Cannot handle $src, linux_lvm_cmd_umount not defined in $config_file");
+		return $line_syntax_ok;
+			}
+			if (!defined($config_vars{'linux_lvm_snapshotsize'})) {
+				config_err($file_line_num,
+					"$line - Cannot handle $src, linux_lvm_snapshotsize not defined in $config_file");
+		return $line_syntax_ok;
+			}
+			if (!defined($config_vars{'linux_lvm_snapshotname'})) {
+				config_err($file_line_num,
+					"$line - Cannot handle $src, linux_lvm_snapshotname not defined in $config_file");
+		return $line_syntax_ok;
+			}
+			if (!defined($config_vars{'linux_lvm_vgpath'})) {
+				config_err($file_line_num,
+					"$line - Cannot handle $src, linux_lvm_vgpath not defined in $config_file");
+		return $line_syntax_ok;
+			}
+			if (!defined($config_vars{'linux_lvm_mountpath'})) {
+				config_err($file_line_num,
+					"$line - Cannot handle $src, linux_lvm_mountpath not defined in $config_file");
+		return $line_syntax_ok;
+			}
+		$line_syntax_ok = 1;
+
+		}
+
+		# fear the unknown
+		else {
+			config_err($file_line_num, "$line - Source directory \"$src\" doesn't exist");
+		return $line_syntax_ok;
+		}
+
+		# validate destination path
+		#
+		# make sure we have a local NON absolute path for dest
+		if (!Rsnapshot::Path::is_valid_local_non_abs_path($dest)) {
+			config_err($file_line_num, "$line - Backup destination $dest must be a local, relative path");
+		return $line_syntax_ok;
+		}
+
+		# if we have special options specified for this backup point, remember them
+		if (defined($opt_str) && $opt_str) {
+			$opts_ref = parse_backup_opts($opt_str);
+			if (!defined($opts_ref)) {
+				config_err($file_line_num, "$line - Syntax error on line $file_line_num in extra opts: $opt_str");
+		return $line_syntax_ok;
+			}
+		}
+
+		# remember src/dest
+		my %hash;
+		$hash{'src'}  = $src;
+		$hash{'dest'} = Rsnapshot::Path::normalize_dest_file_path_part($dest);
+		if (defined($opts_ref)) {
+			$hash{'opts'} = $opts_ref;
+		}
+
+		# If this backup point contains the snapshot root, add an exclude to avoid
+		# backing up the snapshot root recursively.  The exclude is anchored (by virtue
+		# of the leading slash of $config_vars{'snapshot_root'}) and applies to absolute
+		# paths (the "/" modifier), so it should match the snapshot root and nothing else
+		# regardless of --relative.
+		#
+		# This should work in any version of rsync since 2.6.4 except for 2.6.7, due to a bug:
+		# http://lists.samba.org/archive/rsync/2006-March/014953.html
+		if ((Rsnapshot::Path::is_real_local_abs_path("$src")) && ($config_vars{'snapshot_root'} =~ m/^$src/)) {
+			$hash{'opts'}{'extra_rsync_long_args'} .= sprintf(' --filter=-/_%s', $config_vars{'snapshot_root'});
+		}
+
+		push(@backup_points, \%hash);
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_backup_exec {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		my %hash;
+		my $cmd        = $value;
+		my $importance = $value2;
+		if (!defined($cmd)) {
+			config_err($file_line_num, "$line - a command to be executed must be provided");
+		return $line_syntax_ok;
+		}
+
+		# Valid importance level options: 'optional', 'required'.
+		# Default value if not specified: 'optional'
+		if (!defined($importance)) {
+			$importance = 'optional';
+		}
+		elsif ($importance ne 'optional' && $importance ne 'required') {
+			config_err($file_line_num, "$line - requirement level \"$importance\" is invalid");
+		return $line_syntax_ok;
+		}
+		$hash{'cmd'}        = $cmd;
+		$hash{'importance'} = $importance;
+		$line_syntax_ok = 1;
+		push(@backup_points, \%hash);
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_backup_script {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		my $full_script = $value;     # backup script to run (including args)
+		my $dest        = $value2;    # dest directory
+		my %hash;                     # tmp hash to stick in the backup points array
+		my $script;                   # script file (no args)
+		my @script_argv;              # tmp array to help us separate the script from the args
+
+		if (!defined($config_vars{'snapshot_root'})) {
+			config_err($file_line_num, "$line - snapshot_root needs to be defined before backup scripts");
+		return $line_syntax_ok;
+		}
+
+		if (!defined($dest)) {
+			config_err($file_line_num, "$line - no destination path specified");
+		return $line_syntax_ok;
+		}
+
+		# get the base name of the script, not counting any arguments to it
+		@script_argv = split(/\s+/, $full_script);
+		$script = $script_argv[0];
+
+		# make sure the destination is a relative path
+		if (0 == Rsnapshot::Path::is_valid_local_non_abs_path($dest)) {
+			config_err($file_line_num, "$line - Backup destination $dest must be a local, relative path");
+		return $line_syntax_ok;
+		}
+
+		# make sure we aren't traversing directories (exactly 2 dots can't be next to each other)
+		if (1 == Rsnapshot::Path::is_directory_traversal($dest)) {
+			config_err($file_line_num, "$line - Directory traversal attempted in $dest");
+		return $line_syntax_ok;
+		}
+
+		# make sure script exists and is executable
+		if (((!-f "$script") or (!-x "$script")) or !Rsnapshot::Path::is_real_local_abs_path($script)) {
+			config_err($file_line_num,
+				"$line - \"$script\" is not executable or can't be found."
+				  . ($script !~ m{^/} ? " Please use an absolute path." : ""));
+		return $line_syntax_ok;
+		}
+
+		$hash{'script'} = $full_script;
+		$hash{'dest'}   = Rsnapshot::Path::normalize_dest_file_path_part($dest);
+
+		$line_syntax_ok = 1;
+
+		push(@backup_points, \%hash);
+
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_config_version {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (defined($value)) {
+
+			# right now 1.2 is the only possible value
+			if ('1.2' eq $value) {
+				$config_vars{'config_version'} = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+			}
+			else {
+				config_err($file_line_num, "$line - config_version not recognized!");
+		return $line_syntax_ok;
+			}
+		}
+		else {
+			config_err($file_line_num, "$line - config_version not defined!");
+		return $line_syntax_ok;
+		}
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_du_args {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		$config_vars{'du_args'} = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_exclude {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (!defined($rsync_include_args)) {
+			$rsync_include_args = "--exclude=$value";
+		}
+		else {
+			$rsync_include_args .= " --exclude=$value";
+		}
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_exclude_file {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (0 == Rsnapshot::Path::is_real_local_abs_path($value)) {
+			config_err($file_line_num, "$line - exclude_file $value must be a valid absolute path");
+		return $line_syntax_ok;
+		}
+		elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
+			config_err($file_line_num, "$line - Directory traversal attempted in $value");
+		return $line_syntax_ok;
+		}
+		elsif ((-e "$value") && (!-f "$value")) {
+			config_err($file_line_num, "$line - exclude_file $value exists, but is not a file");
+		return $line_syntax_ok;
+		}
+		elsif (!-r "$value") {
+			config_err($file_line_num, "$line - exclude_file $value exists, but is not readable");
+		return $line_syntax_ok;
+		}
+		else {
+			if (!defined($rsync_include_file_args)) {
+				$rsync_include_file_args = "--exclude-from=$value";
+			}
+			else {
+				$rsync_include_file_args .= " --exclude-from=$value";
+			}
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+		}
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_include {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (!defined($rsync_include_args)) {
+			$rsync_include_args = "--include=$value";
+		}
+		else {
+			$rsync_include_args .= " --include=$value";
+		}
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_include_conf {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		$value =~ /^`(.*)`$/;
+		if (   (defined($value) && -f $value && -r $value)
+			|| (defined($1) && Rsnapshot::Path::is_valid_script($1))) {
+		$line_syntax_ok = 1;
+			parse_config_file($value);
+		}
+		else {
+			if (defined($1)) {
+				config_err($file_line_num, "$line - not a valid script: '$1'");
+			}
+			else {
+				config_err($file_line_num, "$line - can't find or read file '$value'");
+			}
+		return $line_syntax_ok;
+		}
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_include_file {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (0 == Rsnapshot::Path::is_real_local_abs_path($value)) {
+			config_err($file_line_num, "$line - include_file $value must be a valid absolute path");
+		return $line_syntax_ok;
+		}
+		elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
+			config_err($file_line_num, "$line - Directory traversal attempted in $value");
+		return $line_syntax_ok;
+		}
+		elsif ((-e "$value") && (!-f "$value")) {
+			config_err($file_line_num, "$line - include_file $value exists, but is not a file");
+		return $line_syntax_ok;
+		}
+		elsif (!-r "$value") {
+			config_err($file_line_num, "$line - include_file $value exists, but is not readable");
+		return $line_syntax_ok;
+		}
+		else {
+			if (!defined($rsync_include_file_args)) {
+				$rsync_include_file_args = "--include-from=$value";
+			}
+			else {
+				$rsync_include_file_args .= " --include-from=$value";
+			}
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+		}
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_interval {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		my $retain = $var;    # either 'interval' or 'retain'
+		                      # check if interval is blank
+		if (!defined($value)) { config_err($file_line_num, "$line - $retain can not be blank"); }
+
+		foreach my $word (@reserved_words) {
+			if ($value eq $word) {
+				config_err($file_line_num,
+					"$line - \"$value\" is not a valid interval name, reserved word conflict");
+				next;
+			}
+		}
+
+		# make sure interval is alphanumeric
+		if ($value !~ m/^[\w\d]+$/) {
+			config_err($file_line_num,
+				"$line - \"$value\" is not a valid $retain name, must be alphanumeric characters only");
+		return $line_syntax_ok;
+		}
+
+		# check if number is blank
+		if (!defined($value2)) {
+			config_err($file_line_num, "$line - \"$value\" number can not be blank");
+		return $line_syntax_ok;
+		}
+
+		# check if number is valid
+		if ($value2 !~ m/^\d+$/) {
+			config_err($file_line_num, "$line - \"$value2\" is not a legal value for a retention count");
+		return $line_syntax_ok;
+
+		}
+
+		# ok, it's a number. is it positive?
+		else {
+
+			# make sure number is positive
+			if ($value2 <= 0) {
+				config_err($file_line_num, "$line - \"$value\" must be at least 1 or higher");
+		return $line_syntax_ok;
+			}
+		}
+
+		my %hash;
+		$hash{'interval'} = $value;
+		$hash{'number'}   = $value2;
+		push(@intervals, \%hash);
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_link_dest {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (!defined($value)) {
+			config_err($file_line_num, "$line - link_dest can not be blank");
+		return $line_syntax_ok;
+		}
+		if (!Rsnapshot::Value::is_boolean($value)) {
+			config_err($file_line_num,
+				"$line - \"$value\" is not a legal value for link_dest, must be 0 or 1 only");
+		return $line_syntax_ok;
+		}
+
+		$link_dest      = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_lockfile {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (!defined($value)) { config_err($file_line_num, "$line - lockfile can not be blank"); }
+		if (0 == Rsnapshot::Path::is_valid_local_abs_path("$value")) {
+			config_err($file_line_num, "$line - lockfile must be a full path");
+		return $line_syntax_ok;
+		}
+		$config_vars{'lockfile'} = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_logfile {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (0 == Rsnapshot::Path::is_valid_local_abs_path($value)) {
+			config_err($file_line_num, "$line - logfile must be a valid absolute path");
+		return $line_syntax_ok;
+		}
+		elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
+			config_err($file_line_num, "$line - Directory traversal attempted in $value");
+		return $line_syntax_ok;
+		}
+		elsif ((-e "$value") && (!-f "$value") && (!-p "$value")) {
+			config_err($file_line_num, "$line - logfile $value exists, but is not a file");
+		return $line_syntax_ok;
+		}
+		else {
+			$config_vars{'logfile'} = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+		}
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_loglevel {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (1 == Rsnapshot::Value::is_valid_loglevel($value)) {
+			if (!defined($loglevel)) {
+				$loglevel = $value;
+			}
+
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+		}
+		else {
+			config_err($file_line_num, "$line - loglevel must be a value between 1 and 5");
+		return $line_syntax_ok;
+		}
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_no_create_root {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (defined($value)) {
+			if ('1' eq $value) {
+				$config_vars{'no_create_root'} = 1;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+			}
+			elsif ('0' eq $value) {
+				$config_vars{'no_create_root'} = 0;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+			}
+			else {
+				config_err($file_line_num, "$line - no_create_root must be set to either 1 or 0");
+		return $line_syntax_ok;
+			}
+		}
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_one_fs {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (!defined($value)) {
+			config_err($file_line_num, "$line - one_fs can not be blank");
+		return $line_syntax_ok;
+		}
+		if (!Rsnapshot::Value::is_boolean($value)) {
+			config_err($file_line_num,
+				"$line - \"$value\" is not a legal value for one_fs, must be 0 or 1 only");
+		return $line_syntax_ok;
+		}
+
+		$one_fs         = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_rsync_long_args {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		$config_vars{'rsync_long_args'} = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_rsync_numtries {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (!defined($value)) {
+			config_err($file_line_num, "$line - rsync_numtries can not be blank");
+		return $line_syntax_ok;
+		}
+		if (!Rsnapshot::Value::is_valid_rsync_numtries($value)) {
+			config_err($file_line_num,
+				"$line - \"$value\" is not a legal value for rsync_numtries, must be greater than or equal to 1");
+		return $line_syntax_ok;
+		}
+
+		$rsync_numtries = int($value);
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_rsync_short_args {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		# must be in the format '-abcde'
+		if (0 == Rsnapshot::Value::is_valid_rsync_short_args($value)) {
+			config_err($file_line_num, "$line - rsync_short_args \"$value\" not in correct format");
+		return $line_syntax_ok;
+		}
+		else {
+			$config_vars{'rsync_short_args'} = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+		}
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_rsync_wait_between_tries {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (!defined($value)) {
+			config_err($file_line_num, "$line - rsync_wait_between_tries can not be blank");
+		return $line_syntax_ok;
+		}
+
+		if (!Rsnapshot::Value::is_integer($value)) {
+			config_err($file_line_num, "$line - rsync_wait_between_tries must be an integer");
+		return $line_syntax_ok;
+		}
+
+		$rsync_wait_between_tries = int($value);
+		if ($rsync_wait_between_tries < 0) {
+			config_err($file_line_num,
+				"$line - \"$value\" is not a legal value for rsync_wait_between_tries, must be greater than or equal to 0");
+		return $line_syntax_ok;
+		}
+
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_snapshot_root {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		# make sure this is a full path
+		if (0 == Rsnapshot::Path::is_valid_local_abs_path($value)) {
+			if (Rsnapshot::Path::is_ssh_path($value) || Rsnapshot::Path::is_anon_rsync_path($value) || Rsnapshot::Path::is_cwrsync_path($value)) {
+				config_err($file_line_num,
+					"$line - snapshot_root must be a local path - you cannot have a remote snapshot_root");
+			}
+			else {
+				config_err($file_line_num, "$line - snapshot_root must be a full path");
+			}
+		return $line_syntax_ok;
+
+			# if the snapshot root already exists:
+		}
+		elsif (-e "$value") {
+
+			# if path exists already, make sure it's a directory
+			if ((-e "$value") && (!-d "$value")) {
+				config_err($file_line_num, "$line - snapshot_root must be a directory");
+		return $line_syntax_ok;
+			}
+
+			# make sure it's readable
+			if (!-r "$value") {
+				config_err($file_line_num, "$line - snapshot_root exists but is not readable");
+		return $line_syntax_ok;
+			}
+
+			# make sure it's writable
+			if ($cmd ne 'du' && !-w "$value") {
+				config_err($file_line_num, "$line - snapshot_root exists but is not writable");
+		return $line_syntax_ok;
+			}
+		}
+
+		# remove the trailing slash(es) if present
+		$value = Rsnapshot::Path::remove_trailing_slash($value);
+
+		$config_vars{'snapshot_root'} = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_ssh_args {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (!defined($default_ssh_args) && defined($config_vars{'ssh_args'})) {
+			config_err($file_line_num,
+				"$line - global ssh_args can only be set once, but is already set.  Perhaps you wanted to use a per-backup-point ssh_args instead."
+			);
+		return $line_syntax_ok;
+		}
+		else {
+			$config_vars{'ssh_args'} = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+		}
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_stop_on_stale_lockfile {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (!defined($value)) {
+			config_err($file_line_num, "$line - stop_on_stale_lockfile can not be blank");
+		return $line_syntax_ok;
+		}
+		if (!Rsnapshot::Value::is_boolean($value)) {
+			config_err($file_line_num,
+				"$line - \"$value\" is not a legal value for stop_on_stale_lockfile, must be 0 or 1 only");
+		return $line_syntax_ok;
+		}
+
+		$stop_on_stale_lockfile = $value;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_sync_first {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (defined($value)) {
+			if ('1' eq $value) {
+				$config_vars{'sync_first'} = 1;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+			}
+			elsif ('0' eq $value) {
+				$config_vars{'sync_first'} = 0;
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+			}
+			else {
+				config_err($file_line_num, "$line - sync_first must be set to either 1 or 0");
+		return $line_syntax_ok;
+			}
+		}
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_use_lazy_deletes {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (!defined($value)) {
+			config_err($file_line_num, "$line - use_lazy_deletes can not be blank");
+		return $line_syntax_ok;
+		}
+		if (!Rsnapshot::Value::is_boolean($value)) {
+			config_err($file_line_num,
+				"$line - \"$value\" is not a legal value for use_lazy_deletes, must be 0 or 1 only");
+		return $line_syntax_ok;
+		}
+
+		if (1 == $value) { $use_lazy_deletes = 1; }
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+
+	return $line_syntax_ok;
+}
+
+sub _cfg_directive_verbose {
+	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
+	my $line_syntax_ok = 0;
+
+		if (1 == Rsnapshot::Value::is_valid_loglevel($value)) {
+			if (!defined($verbose)) {
+				$verbose = $value;
+			} elsif($verbose < $value ) {
+				print_warn("The verbosity-level is \"$verbose\" despite subsequent declaration at line $file_line_num.");
+			}
+
+		$line_syntax_ok = 1;
+		return $line_syntax_ok;
+		}
+		else {
+			config_err($file_line_num, "$line - verbose must be a value between 1 and 5");
+		return $line_syntax_ok;
+		}
+
+	return $line_syntax_ok;
+}
+
+
+# joins continuation lines into $line and advances $file_line_num over them
+sub _config_join_continuations {
+	my ( $configs, $line_num_ref, $line ) = @_;
+
+	while ( defined( $configs->[$$line_num_ref] ) && $configs->[$$line_num_ref] =~ /^[\t ]+\S/ ) {
+		(my $newline = $configs->[$$line_num_ref]) =~ s/^\s+|\s+$//g;
+		$line = $line . "\t" . $newline;
+		$$line_num_ref++;
+	}
+
+	return $line;
+}
+
+# splits a config line on tabs; returns () after reporting the error when the
+# line cannot be used
+sub _config_split_fields {
+	my ( $line, $file_line_num ) = @_;
+
+	my ( $var, $value, $value2, $value3 ) = split( /\t+/, $line, 4 );
+
+	if ( !defined($var) ) {
+		config_err( $file_line_num, "$line - could not find a first word on this line" );
+		return ();
+	}
+
+	if ( !defined($value) && $var eq $line ) {
+		if ( $line =~ /\s/ ) {
+			config_err( $file_line_num,
+				"$line - missing tabs to separate words - change spaces to tabs." );
+			return ();
+		}
+
+		config_err( $file_line_num, "$line - could not find second word on this line" );
+		return ();
+	}
+
+	return ( $var, $value, $value2, $value3 );
+}
+
+sub _config_warn_inner_spaces {
+	my ( $line, @fields ) = @_;
+
+	for my $field ( grep { defined($_) && index( $_, ' ' ) == 0 } @fields ) {
+		print_warn("$line - extra space found between tab and $field");
+	}
+
+	return;
+}
+
 sub parse_config_file {
 
 	# count the lines in the config file, so the user can pinpoint errors more precisely
@@ -556,132 +1455,27 @@ sub parse_config_file {
 		# assume the line is formatted incorrectly
 		my $line_syntax_ok = 0;
 
-		# ignore comments
-		if (Rsnapshot::Value::is_comment($line)) { next; }
+		# ignore comments and blank lines
+		next if Rsnapshot::Value::is_comment($line);
+		next if Rsnapshot::Value::is_blank($line);
 
-		# ignore blank lines
-		if (Rsnapshot::Value::is_blank($line)) { next; }
+		# join continuation lines (a line starting with space or tab and a
+		# non-space character belongs to the previous line)
+		$line = _config_join_continuations( \@configs, \$file_line_num, $line );
 
-		# if the next line begins with space or tab and also has a non-space character, then it belongs to this line as a continuation.
-		while (defined($configs[$file_line_num]) && $configs[$file_line_num] =~ /^[\t ]+\S/) {
-			(my $newline = $configs[$file_line_num]) =~ s/^\s+|\s+$//g;
-			$line = $line . "\t" . $newline;
-			$file_line_num++;
-		}
+		# split the line into its tab separated fields, complaining about the
+		# shapes we cannot use (no first word, no tabs, only one word)
+		my ($var, $value, $value2, $value3) = _config_split_fields( $line, $file_line_num );
+		next unless defined $var;
 
-		# parse line
-		my ($var, $value, $value2, $value3) = split(/\t+/, $line, 4);
-
-		# warn about entries we don't understand, and immediately prevent the
-		# program from running or parsing anything else
-		if (!defined($var)) {
-			config_err($file_line_num, "$line - could not find a first word on this line");
-			next;
-		}
-		if (!defined($value) && $var eq $line) {
-
-			# No tabs found in $line.
-			if ($line =~ /\s/) {
-
-				# User put spaces in config line instead of tabs.
-				config_err($file_line_num, "$line - missing tabs to separate words - change spaces to tabs.");
-				next;
-			}
-			else {
-
-				# User put only one word
-				config_err($file_line_num, "$line - could not find second word on this line");
-				next;
-			}
-		}
-		foreach (grep { defined($_) && index($_, ' ') == 0 } ($value, $value2, $value3)) {
-			print_warn("$line - extra space found between tab and $_");
-		}
+		# warn about a space right after a tab (looks like a missing tab)
+		_config_warn_inner_spaces( $line, $value, $value2, $value3 );
 
 		# INCLUDEs
-		if ($var eq 'include_conf') {
-			$value =~ /^`(.*)`$/;
-			if (   (defined($value) && -f $value && -r $value)
-				|| (defined($1) && Rsnapshot::Path::is_valid_script($1))) {
-				$line_syntax_ok = 1;
-				parse_config_file($value);
-			}
-			else {
-				if (defined($1)) {
-					config_err($file_line_num, "$line - not a valid script: '$1'");
-				}
-				else {
-					config_err($file_line_num, "$line - can't find or read file '$value'");
-				}
-				next;
-			}
-		}
 
 		# CONFIG_VERSION
-		if ($var eq 'config_version') {
-			if (defined($value)) {
-
-				# right now 1.2 is the only possible value
-				if ('1.2' eq $value) {
-					$config_vars{'config_version'} = $value;
-					$line_syntax_ok = 1;
-					next;
-				}
-				else {
-					config_err($file_line_num, "$line - config_version not recognized!");
-					next;
-				}
-			}
-			else {
-				config_err($file_line_num, "$line - config_version not defined!");
-				next;
-			}
-		}
 
 		# SNAPSHOT_ROOT
-		if ($var eq 'snapshot_root') {
-
-			# make sure this is a full path
-			if (0 == Rsnapshot::Path::is_valid_local_abs_path($value)) {
-				if (Rsnapshot::Path::is_ssh_path($value) || Rsnapshot::Path::is_anon_rsync_path($value) || Rsnapshot::Path::is_cwrsync_path($value)) {
-					config_err($file_line_num,
-						"$line - snapshot_root must be a local path - you cannot have a remote snapshot_root");
-				}
-				else {
-					config_err($file_line_num, "$line - snapshot_root must be a full path");
-				}
-				next;
-
-				# if the snapshot root already exists:
-			}
-			elsif (-e "$value") {
-
-				# if path exists already, make sure it's a directory
-				if ((-e "$value") && (!-d "$value")) {
-					config_err($file_line_num, "$line - snapshot_root must be a directory");
-					next;
-				}
-
-				# make sure it's readable
-				if (!-r "$value") {
-					config_err($file_line_num, "$line - snapshot_root exists but is not readable");
-					next;
-				}
-
-				# make sure it's writable
-				if ($cmd ne 'du' && !-w "$value") {
-					config_err($file_line_num, "$line - snapshot_root exists but is not writable");
-					next;
-				}
-			}
-
-			# remove the trailing slash(es) if present
-			$value = Rsnapshot::Path::remove_trailing_slash($value);
-
-			$config_vars{'snapshot_root'} = $value;
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# SYNC_FIRST
 		# if this is enabled, rsnapshot syncs data to a staging directory with the "rsnapshot sync" command,
@@ -690,47 +1484,17 @@ sub parse_config_file {
 		# the files in the sync directory will be hard linked with the others in the other snapshot directories.
 		# the sync directory lives at: /<snapshot_root>/.sync/
 		#
-		if ($var eq 'sync_first') {
-			if (defined($value)) {
-				if ('1' eq $value) {
-					$config_vars{'sync_first'} = 1;
-					$line_syntax_ok = 1;
-					next;
-				}
-				elsif ('0' eq $value) {
-					$config_vars{'sync_first'} = 0;
-					$line_syntax_ok = 1;
-					next;
-				}
-				else {
-					config_err($file_line_num, "$line - sync_first must be set to either 1 or 0");
-					next;
-				}
-			}
-		}
 
 		# NO_CREATE_ROOT
-		if ($var eq 'no_create_root') {
-			if (defined($value)) {
-				if ('1' eq $value) {
-					$config_vars{'no_create_root'} = 1;
-					$line_syntax_ok = 1;
-					next;
-				}
-				elsif ('0' eq $value) {
-					$config_vars{'no_create_root'} = 0;
-					$line_syntax_ok = 1;
-					next;
-				}
-				else {
-					config_err($file_line_num, "$line - no_create_root must be set to either 1 or 0");
-					next;
-				}
-			}
+
+		# DIRECTIVE DISPATCH: every directive is a small handler sub (table defined above)
+		my $directive = $CONFIG_DIRECTIVE{$var};
+		if ($directive) {
+			$line_syntax_ok = $directive->( $var, $value, $value2, $value3, $line, $file_line_num );
 		}
 
 		# COMMAND DIRECTIVES: cmd_*, linux_lvm_cmd_* (table in Rsnapshot::Config::Commands)
-		if ( defined Rsnapshot::Config::Commands::directive_kind($var) ) {
+		elsif ( defined Rsnapshot::Config::Commands::directive_kind($var) ) {
 			my $parsed = Rsnapshot::Config::Commands::parse( $var, $value, $line );
 
 			if ( $parsed->{ok} ) {
@@ -751,483 +1515,39 @@ sub parse_config_file {
 		# still call it 'interval'.  Documentation and messages should
 		# refer to 'retain'.  The old 'interval' will be kept as an
 		# alias.
-		if ($var eq 'interval' || $var eq 'retain') {
-			my $retain = $var;    # either 'interval' or 'retain'
-			                      # check if interval is blank
-			if (!defined($value)) { config_err($file_line_num, "$line - $retain can not be blank"); }
-
-			foreach my $word (@reserved_words) {
-				if ($value eq $word) {
-					config_err($file_line_num,
-						"$line - \"$value\" is not a valid interval name, reserved word conflict");
-					next;
-				}
-			}
-
-			# make sure interval is alphanumeric
-			if ($value !~ m/^[\w\d]+$/) {
-				config_err($file_line_num,
-					"$line - \"$value\" is not a valid $retain name, must be alphanumeric characters only");
-				next;
-			}
-
-			# check if number is blank
-			if (!defined($value2)) {
-				config_err($file_line_num, "$line - \"$value\" number can not be blank");
-				next;
-			}
-
-			# check if number is valid
-			if ($value2 !~ m/^\d+$/) {
-				config_err($file_line_num, "$line - \"$value2\" is not a legal value for a retention count");
-				next;
-
-			}
-
-			# ok, it's a number. is it positive?
-			else {
-
-				# make sure number is positive
-				if ($value2 <= 0) {
-					config_err($file_line_num, "$line - \"$value\" must be at least 1 or higher");
-					next;
-				}
-			}
-
-			my %hash;
-			$hash{'interval'} = $value;
-			$hash{'number'}   = $value2;
-			push(@intervals, \%hash);
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# BACKUP POINTS
-		if ($var eq 'backup') {
-			my $src      = $value;     # source directory
-			my $dest     = $value2;    # dest directory
-			my $opt_str  = $value3;    # option string from this backup point
-			my $opts_ref = undef;      # array_ref to hold parsed opts
-
-			if (!defined($config_vars{'snapshot_root'})) {
-				config_err($file_line_num, "$line - snapshot_root needs to be defined before backup points");
-				next;
-			}
-
-			if (!defined($src)) {
-				config_err($file_line_num, "$line - no source path specified for backup point");
-				next;
-			}
-
-			if (!defined($dest) || $dest eq "") {
-				config_err($file_line_num, "$line - no destination path specified for backup point");
-				next;
-			}
-
-			# make sure we aren't traversing directories
-			if (Rsnapshot::Path::is_directory_traversal($src)) {
-				config_err($file_line_num, "$line - Directory traversal attempted in $src");
-				next;
-			}
-			if (Rsnapshot::Path::is_directory_traversal($dest)) {
-				config_err($file_line_num, "$line - Directory traversal attempted in $dest");
-				next;
-			}
-
-			# validate source path
-			#
-			# local absolute?
-			if (Rsnapshot::Path::is_real_local_abs_path($src)) {
-				$line_syntax_ok = 1;
-
-				# syntactically valid remote ssh?
-			}
-			elsif (Rsnapshot::Path::is_ssh_path($src)) {
-
-				# if it's an ssh path, make sure we have ssh
-				if (!defined($config_vars{'cmd_ssh'})) {
-					config_err($file_line_num, "$line - Cannot handle $src, cmd_ssh not defined in $config_file");
-					next;
-				}
-				$line_syntax_ok = 1;
-
-				# if it's anonymous rsync, we're ok
-			}
-			elsif (Rsnapshot::Path::is_anon_rsync_path($src)) {
-				$line_syntax_ok = 1;
-
-				# check for cwrsync
-			}
-			elsif (Rsnapshot::Path::is_cwrsync_path($src)) {
-				$line_syntax_ok = 1;
-
-				# check for lvm
-			}
-			elsif (Rsnapshot::Path::is_linux_lvm_path($src)) {
-
-				# if it's an lvm path, make sure we have lvm commands and arguments
-				if (!defined($config_vars{'linux_lvm_cmd_lvcreate'})) {
-					config_err($file_line_num,
-						"$line - Cannot handle $src, linux_lvm_cmd_lvcreate not defined in $config_file");
-					next;
-				}
-				if (!defined($config_vars{'linux_lvm_cmd_lvremove'})) {
-					config_err($file_line_num,
-						"$line - Cannot handle $src, linux_lvm_cmd_lvremove not defined in $config_file");
-					next;
-				}
-				if (!defined($config_vars{'linux_lvm_cmd_mount'})) {
-					config_err($file_line_num,
-						"$line - Cannot handle $src, linux_lvm_cmd_mount not defined in $config_file");
-					next;
-				}
-				if (!defined($config_vars{'linux_lvm_cmd_umount'})) {
-					config_err($file_line_num,
-						"$line - Cannot handle $src, linux_lvm_cmd_umount not defined in $config_file");
-					next;
-				}
-				if (!defined($config_vars{'linux_lvm_snapshotsize'})) {
-					config_err($file_line_num,
-						"$line - Cannot handle $src, linux_lvm_snapshotsize not defined in $config_file");
-					next;
-				}
-				if (!defined($config_vars{'linux_lvm_snapshotname'})) {
-					config_err($file_line_num,
-						"$line - Cannot handle $src, linux_lvm_snapshotname not defined in $config_file");
-					next;
-				}
-				if (!defined($config_vars{'linux_lvm_vgpath'})) {
-					config_err($file_line_num,
-						"$line - Cannot handle $src, linux_lvm_vgpath not defined in $config_file");
-					next;
-				}
-				if (!defined($config_vars{'linux_lvm_mountpath'})) {
-					config_err($file_line_num,
-						"$line - Cannot handle $src, linux_lvm_mountpath not defined in $config_file");
-					next;
-				}
-				$line_syntax_ok = 1;
-
-			}
-
-			# fear the unknown
-			else {
-				config_err($file_line_num, "$line - Source directory \"$src\" doesn't exist");
-				next;
-			}
-
-			# validate destination path
-			#
-			# make sure we have a local NON absolute path for dest
-			if (!Rsnapshot::Path::is_valid_local_non_abs_path($dest)) {
-				config_err($file_line_num, "$line - Backup destination $dest must be a local, relative path");
-				next;
-			}
-
-			# if we have special options specified for this backup point, remember them
-			if (defined($opt_str) && $opt_str) {
-				$opts_ref = parse_backup_opts($opt_str);
-				if (!defined($opts_ref)) {
-					config_err($file_line_num, "$line - Syntax error on line $file_line_num in extra opts: $opt_str");
-					next;
-				}
-			}
-
-			# remember src/dest
-			my %hash;
-			$hash{'src'}  = $src;
-			$hash{'dest'} = Rsnapshot::Path::normalize_dest_file_path_part($dest);
-			if (defined($opts_ref)) {
-				$hash{'opts'} = $opts_ref;
-			}
-
-			# If this backup point contains the snapshot root, add an exclude to avoid
-			# backing up the snapshot root recursively.  The exclude is anchored (by virtue
-			# of the leading slash of $config_vars{'snapshot_root'}) and applies to absolute
-			# paths (the "/" modifier), so it should match the snapshot root and nothing else
-			# regardless of --relative.
-			#
-			# This should work in any version of rsync since 2.6.4 except for 2.6.7, due to a bug:
-			# http://lists.samba.org/archive/rsync/2006-March/014953.html
-			if ((Rsnapshot::Path::is_real_local_abs_path("$src")) && ($config_vars{'snapshot_root'} =~ m/^$src/)) {
-				$hash{'opts'}{'extra_rsync_long_args'} .= sprintf(' --filter=-/_%s', $config_vars{'snapshot_root'});
-			}
-
-			push(@backup_points, \%hash);
-			next;
-		}
 
 		# BACKUP SCRIPTS
-		if ($var eq 'backup_script') {
-			my $full_script = $value;     # backup script to run (including args)
-			my $dest        = $value2;    # dest directory
-			my %hash;                     # tmp hash to stick in the backup points array
-			my $script;                   # script file (no args)
-			my @script_argv;              # tmp array to help us separate the script from the args
-
-			if (!defined($config_vars{'snapshot_root'})) {
-				config_err($file_line_num, "$line - snapshot_root needs to be defined before backup scripts");
-				next;
-			}
-
-			if (!defined($dest)) {
-				config_err($file_line_num, "$line - no destination path specified");
-				next;
-			}
-
-			# get the base name of the script, not counting any arguments to it
-			@script_argv = split(/\s+/, $full_script);
-			$script = $script_argv[0];
-
-			# make sure the destination is a relative path
-			if (0 == Rsnapshot::Path::is_valid_local_non_abs_path($dest)) {
-				config_err($file_line_num, "$line - Backup destination $dest must be a local, relative path");
-				next;
-			}
-
-			# make sure we aren't traversing directories (exactly 2 dots can't be next to each other)
-			if (1 == Rsnapshot::Path::is_directory_traversal($dest)) {
-				config_err($file_line_num, "$line - Directory traversal attempted in $dest");
-				next;
-			}
-
-			# make sure script exists and is executable
-			if (((!-f "$script") or (!-x "$script")) or !Rsnapshot::Path::is_real_local_abs_path($script)) {
-				config_err($file_line_num,
-					"$line - \"$script\" is not executable or can't be found."
-					  . ($script !~ m{^/} ? " Please use an absolute path." : ""));
-				next;
-			}
-
-			$hash{'script'} = $full_script;
-			$hash{'dest'}   = Rsnapshot::Path::normalize_dest_file_path_part($dest);
-
-			$line_syntax_ok = 1;
-
-			push(@backup_points, \%hash);
-
-			next;
-		}
 
 		# BACKUP EXEC - just run a unix command
-		if ($var eq 'backup_exec') {
-			my %hash;
-			my $cmd        = $value;
-			my $importance = $value2;
-			if (!defined($cmd)) {
-				config_err($file_line_num, "$line - a command to be executed must be provided");
-				next;
-			}
-
-			# Valid importance level options: 'optional', 'required'.
-			# Default value if not specified: 'optional'
-			if (!defined($importance)) {
-				$importance = 'optional';
-			}
-			elsif ($importance ne 'optional' && $importance ne 'required') {
-				config_err($file_line_num, "$line - requirement level \"$importance\" is invalid");
-				next;
-			}
-			$hash{'cmd'}        = $cmd;
-			$hash{'importance'} = $importance;
-			$line_syntax_ok     = 1;
-			push(@backup_points, \%hash);
-			next;
-		}
 
 		# GLOBAL OPTIONS from the config file
 		# ALL ARE OPTIONAL
 		#
 		# LINK_DEST
-		if ($var eq 'link_dest') {
-			if (!defined($value)) {
-				config_err($file_line_num, "$line - link_dest can not be blank");
-				next;
-			}
-			if (!Rsnapshot::Value::is_boolean($value)) {
-				config_err($file_line_num,
-					"$line - \"$value\" is not a legal value for link_dest, must be 0 or 1 only");
-				next;
-			}
-
-			$link_dest      = $value;
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# ONE_FS
-		if ($var eq 'one_fs') {
-			if (!defined($value)) {
-				config_err($file_line_num, "$line - one_fs can not be blank");
-				next;
-			}
-			if (!Rsnapshot::Value::is_boolean($value)) {
-				config_err($file_line_num,
-					"$line - \"$value\" is not a legal value for one_fs, must be 0 or 1 only");
-				next;
-			}
-
-			$one_fs         = $value;
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# LOCKFILE
-		if ($var eq 'lockfile') {
-			if (!defined($value)) { config_err($file_line_num, "$line - lockfile can not be blank"); }
-			if (0 == Rsnapshot::Path::is_valid_local_abs_path("$value")) {
-				config_err($file_line_num, "$line - lockfile must be a full path");
-				next;
-			}
-			$config_vars{'lockfile'} = $value;
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		#STOP_ON_STALE_LOCKFILE
-		if ($var eq 'stop_on_stale_lockfile') {
-			if (!defined($value)) {
-				config_err($file_line_num, "$line - stop_on_stale_lockfile can not be blank");
-				next;
-			}
-			if (!Rsnapshot::Value::is_boolean($value)) {
-				config_err($file_line_num,
-					"$line - \"$value\" is not a legal value for stop_on_stale_lockfile, must be 0 or 1 only");
-				next;
-			}
-
-			$stop_on_stale_lockfile = $value;
-			$line_syntax_ok         = 1;
-			next;
-		}
 
 		# INCLUDE
-		if ($var eq 'include') {
-			if (!defined($rsync_include_args)) {
-				$rsync_include_args = "--include=$value";
-			}
-			else {
-				$rsync_include_args .= " --include=$value";
-			}
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# EXCLUDE
-		if ($var eq 'exclude') {
-			if (!defined($rsync_include_args)) {
-				$rsync_include_args = "--exclude=$value";
-			}
-			else {
-				$rsync_include_args .= " --exclude=$value";
-			}
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# INCLUDE FILE
-		if ($var eq 'include_file') {
-			if (0 == Rsnapshot::Path::is_real_local_abs_path($value)) {
-				config_err($file_line_num, "$line - include_file $value must be a valid absolute path");
-				next;
-			}
-			elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
-				config_err($file_line_num, "$line - Directory traversal attempted in $value");
-				next;
-			}
-			elsif ((-e "$value") && (!-f "$value")) {
-				config_err($file_line_num, "$line - include_file $value exists, but is not a file");
-				next;
-			}
-			elsif (!-r "$value") {
-				config_err($file_line_num, "$line - include_file $value exists, but is not readable");
-				next;
-			}
-			else {
-				if (!defined($rsync_include_file_args)) {
-					$rsync_include_file_args = "--include-from=$value";
-				}
-				else {
-					$rsync_include_file_args .= " --include-from=$value";
-				}
-				$line_syntax_ok = 1;
-				next;
-			}
-		}
 
 		# EXCLUDE FILE
-		if ($var eq 'exclude_file') {
-			if (0 == Rsnapshot::Path::is_real_local_abs_path($value)) {
-				config_err($file_line_num, "$line - exclude_file $value must be a valid absolute path");
-				next;
-			}
-			elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
-				config_err($file_line_num, "$line - Directory traversal attempted in $value");
-				next;
-			}
-			elsif ((-e "$value") && (!-f "$value")) {
-				config_err($file_line_num, "$line - exclude_file $value exists, but is not a file");
-				next;
-			}
-			elsif (!-r "$value") {
-				config_err($file_line_num, "$line - exclude_file $value exists, but is not readable");
-				next;
-			}
-			else {
-				if (!defined($rsync_include_file_args)) {
-					$rsync_include_file_args = "--exclude-from=$value";
-				}
-				else {
-					$rsync_include_file_args .= " --exclude-from=$value";
-				}
-				$line_syntax_ok = 1;
-				next;
-			}
-		}
 
 		# RSYNC SHORT ARGS
-		if ($var eq 'rsync_short_args') {
-
-			# must be in the format '-abcde'
-			if (0 == Rsnapshot::Value::is_valid_rsync_short_args($value)) {
-				config_err($file_line_num, "$line - rsync_short_args \"$value\" not in correct format");
-				next;
-			}
-			else {
-				$config_vars{'rsync_short_args'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-		}
 
 		# RSYNC LONG ARGS
-		if ($var eq 'rsync_long_args') {
-			$config_vars{'rsync_long_args'} = $value;
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# SSH ARGS
-		if ($var eq 'ssh_args') {
-			if (!defined($default_ssh_args) && defined($config_vars{'ssh_args'})) {
-				config_err($file_line_num,
-					"$line - global ssh_args can only be set once, but is already set.  Perhaps you wanted to use a per-backup-point ssh_args instead."
-				);
-				next;
-			}
-			else {
-				$config_vars{'ssh_args'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-		}
 
 		# DU ARGS
-		if ($var eq 'du_args') {
-			$config_vars{'du_args'} = $value;
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# LVM CMDS
 		if ($var =~ m/^linux_lvm_cmd_(lvcreate|mount)$/) {
@@ -1244,116 +1564,16 @@ sub parse_config_file {
 		}
 
 		# LOGFILE
-		if ($var eq 'logfile') {
-			if (0 == Rsnapshot::Path::is_valid_local_abs_path($value)) {
-				config_err($file_line_num, "$line - logfile must be a valid absolute path");
-				next;
-			}
-			elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
-				config_err($file_line_num, "$line - Directory traversal attempted in $value");
-				next;
-			}
-			elsif ((-e "$value") && (!-f "$value") && (!-p "$value")) {
-				config_err($file_line_num, "$line - logfile $value exists, but is not a file");
-				next;
-			}
-			else {
-				$config_vars{'logfile'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-		}
 
 		# VERBOSE
-		if ($var eq 'verbose') {
-			if (1 == Rsnapshot::Value::is_valid_loglevel($value)) {
-				if (!defined($verbose)) {
-					$verbose = $value;
-				} elsif($verbose < $value ) {
-					print_warn("The verbosity-level is \"$verbose\" despite subsequent declaration at line $file_line_num.");
-				}
-
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - verbose must be a value between 1 and 5");
-				next;
-			}
-		}
 
 		# LOGLEVEL
-		if ($var eq 'loglevel') {
-			if (1 == Rsnapshot::Value::is_valid_loglevel($value)) {
-				if (!defined($loglevel)) {
-					$loglevel = $value;
-				}
-
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - loglevel must be a value between 1 and 5");
-				next;
-			}
-		}
 
 		# USE LAZY DELETES
-		if ($var eq 'use_lazy_deletes') {
-			if (!defined($value)) {
-				config_err($file_line_num, "$line - use_lazy_deletes can not be blank");
-				next;
-			}
-			if (!Rsnapshot::Value::is_boolean($value)) {
-				config_err($file_line_num,
-					"$line - \"$value\" is not a legal value for use_lazy_deletes, must be 0 or 1 only");
-				next;
-			}
-
-			if (1 == $value) { $use_lazy_deletes = 1; }
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# RSYNC NUMBER OF TRIES
-		if ($var eq 'rsync_numtries') {
-			if (!defined($value)) {
-				config_err($file_line_num, "$line - rsync_numtries can not be blank");
-				next;
-			}
-			if (!Rsnapshot::Value::is_valid_rsync_numtries($value)) {
-				config_err($file_line_num,
-					"$line - \"$value\" is not a legal value for rsync_numtries, must be greater than or equal to 1");
-				next;
-			}
-
-			$rsync_numtries = int($value);
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# RSYNC WAIT BETWEEN TRIES
-		if ($var eq 'rsync_wait_between_tries') {
-			if (!defined($value)) {
-				config_err($file_line_num, "$line - rsync_wait_between_tries can not be blank");
-				next;
-			}
-
-			if (!Rsnapshot::Value::is_integer($value)) {
-				config_err($file_line_num, "$line - rsync_wait_between_tries must be an integer");
-				next;
-			}
-
-			$rsync_wait_between_tries = int($value);
-			if ($rsync_wait_between_tries < 0) {
-				config_err($file_line_num,
-					"$line - \"$value\" is not a legal value for rsync_wait_between_tries, must be greater than or equal to 0");
-				next;
-			}
-
-			$line_syntax_ok = 1;
-			next;
-		}
 
 		# make sure we understood this line
 		# if not, warn the user, and prevent the program from executing
@@ -3146,9 +3366,8 @@ sub rsync_backup_point {
 	my $rsync_long_args  = $default_rsync_long_args;
 
 	# other misc variables
-	my @cmd_stack = undef;
-	my $src       = $$bp_ref{'src'};
-	my $result    = undef;
+	my $src    = $$bp_ref{'src'};
+	my $result = undef;
 
 	my $linux_lvm_oldpwd = undef;
 	my $lvm_src          = undef;
@@ -3166,66 +3385,17 @@ sub rsync_backup_point {
 		$start_num = 0;
 	}
 
-	# look for the most recent link_dest target directory
-	# loop through all snapshots until we find the first match
-	foreach my $i_ref (@intervals) {
-		if (defined($$i_ref{'number'})) {
-			for (my $i = $start_num; $i < $$i_ref{'number'}; $i++) {
-				my $i_check;
-				if ($test && $interval ne 'sync') {
+	( $interval_link_dest, $interval_num_link_dest ) =
+		_rsync_find_link_dest( $interval, $bp_ref, $start_num );
 
-					# A real run would already have rotated the snapshots up, but this test run hasn't.
-					# Hence, to know whether $i would exist at this point of a real run, we must check for $i - 1.
-					$i_check = $i - 1;
-				}
-				else {
-					$i_check = $i;
-				}
-
-				# once we find a valid link_dest target, the search is over
-				if (-e "$config_vars{'snapshot_root'}/$$i_ref{'interval'}.$i_check/$$bp_ref{'dest'}") {
-					if (!defined($interval_link_dest) && !defined($interval_num_link_dest)) {
-						$interval_link_dest     = $$i_ref{'interval'};
-						$interval_num_link_dest = $i;
-					}
-
-					# we'll still loop through the outer loop a few more times, but the defined() check above
-					# will make sure the first match wins
-					last;
-				}
-			}
-		}
+	# a destination that already failed is skipped (rollback plan)
+	if ( _rsync_is_rolled_back( $bp_ref, $src ) ) {
+		return (undef);
 	}
 
-	# check to see if this destination path has already failed
-	# if it's set to be rolled back, skip out now
-	foreach my $rollback_point (@rollback_points) {
-		if (defined($rollback_point)) {
-			my $tmp_dest           = $$bp_ref{'dest'};
-			my $tmp_rollback_point = $rollback_point;
-
-			# don't compare the slashes at the end
-			$tmp_dest           = Rsnapshot::Path::remove_trailing_slash($tmp_dest);
-			$tmp_rollback_point = Rsnapshot::Path::remove_trailing_slash($tmp_rollback_point);
-
-			if ("$tmp_dest" eq "$tmp_rollback_point") {
-				print_warn("$src skipped due to rollback plan", 2);
-				syslog_warn("$src skipped due to rollback plan");
-				return (undef);
-			}
-		}
-	}
-
-	# if the config file specified rsync or ssh args, use those instead of the hard-coded defaults in the program
-	if (defined($config_vars{'rsync_short_args'})) {
-		$rsync_short_args = $config_vars{'rsync_short_args'};
-	}
-	if (defined($config_vars{'rsync_long_args'})) {
-		$rsync_long_args = $config_vars{'rsync_long_args'};
-	}
-	if (defined($config_vars{'ssh_args'})) {
-		$ssh_args = $config_vars{'ssh_args'};
-	}
+	# config-file rsync/ssh arguments override the built-in defaults
+	( $rsync_short_args, $rsync_long_args, $ssh_args ) =
+		_rsync_config_args( $rsync_short_args, $rsync_long_args, $ssh_args );
 
 	# extra verbose?
 	if ($verbose > 3) { $rsync_short_args .= 'v'; }
@@ -3240,138 +3410,14 @@ sub rsync_backup_point {
 	#
 	create_backup_point_dir($interval, $bp_ref);
 
-	# check opts, first unique to this backup point, and then global
-	#
-	# with all these checks, we try the local option first, and if
-	# that isn't specified, we attempt to use the global setting as
-	# a fallback plan
-	#
-	# we do the rsync args first since they overwrite the rsync_* variables,
-	# whereas the subsequent options append to them
-	#
-	# RSYNC SHORT ARGS
-	if (defined($$bp_ref{'opts'}) && defined($$bp_ref{'opts'}->{'rsync_short_args'})) {
-		$rsync_short_args = $$bp_ref{'opts'}->{'rsync_short_args'};
-	}
-	if (defined($$bp_ref{'opts'}) && defined($$bp_ref{'opts'}->{'extra_rsync_short_args'})) {
-		$rsync_short_args .= '-' if (!$rsync_short_args);
-		$rsync_short_args .= substr $$bp_ref{'opts'}->{'extra_rsync_short_args'}, 1;
-	}
+	# per-backup-point options over the global rsync/ssh arguments
+	_rsync_apply_point_opts( $bp_ref, \$rsync_short_args, \@rsync_long_args_stack, \$ssh_args );
 
-	# RSYNC LONG ARGS
-	if (defined($$bp_ref{'opts'}) && defined($$bp_ref{'opts'}->{'rsync_long_args'})) {
-		@rsync_long_args_stack = split_long_args_with_quotes('rsync_long_args (for a backup point)',
-			$$bp_ref{'opts'}->{'rsync_long_args'});
-	}
-	if (defined($$bp_ref{'opts'}) && defined($$bp_ref{'opts'}->{'extra_rsync_long_args'})) {
-		push(
-			@rsync_long_args_stack,
-			split_long_args_with_quotes(
-				'extra_rsync_long_args (for a backup point)',
-				$$bp_ref{'opts'}->{'extra_rsync_long_args'}
-			)
-		);
-	}
-
-	# SSH ARGS
-	if (defined($$bp_ref{'opts'}) && defined($$bp_ref{'opts'}->{'ssh_args'})) {
-		$ssh_args = $$bp_ref{'opts'}->{'ssh_args'};
-	}
-	if (defined($$bp_ref{'opts'}) && defined($$bp_ref{'opts'}->{'extra_ssh_args'})) {
-		$ssh_args .= ' ' . $$bp_ref{'opts'}->{'extra_ssh_args'};
-	}
-
-	# ONE_FS
-	if (defined($$bp_ref{'opts'}) && defined($$bp_ref{'opts'}->{'one_fs'})) {
-		if (1 == $$bp_ref{'opts'}->{'one_fs'}) {
-			$rsync_short_args .= 'x';
-		}
-	}
-	elsif ($one_fs) {
-		$rsync_short_args .= 'x';
-	}
-
-	# SEE WHAT KIND OF SOURCE WE'RE DEALING WITH
-	#
-	# local filesystem
-	if (Rsnapshot::Path::is_real_local_abs_path($src)) {
-
-		# no change
-
-		# if this is a user@host:/path (or ...:./path, or ...:~/...), use ssh
-	}
-	elsif (Rsnapshot::Path::is_ssh_path($src)) {
-
-		# if we have any args for SSH, add them
-		if (defined($ssh_args)) {
-			push(@rsync_long_args_stack, "--rsh=$config_vars{'cmd_ssh'} $ssh_args");
-
-		}
-
-		# no arguments is the default
-		else {
-			push(@rsync_long_args_stack, "--rsh=$config_vars{'cmd_ssh'}");
-		}
-
-		# anonymous rsync
-	}
-	elsif (Rsnapshot::Path::is_anon_rsync_path($src)) {
-
-		# make rsync quiet if we're running in quiet mode
-		if ($verbose < 2) { $rsync_short_args .= 'q'; }
-
-		# cwrsync path
-	}
-	elsif (Rsnapshot::Path::is_cwrsync_path($src)) {
-
-		# make rsync quiet if we're running in quiet mode
-		if ($verbose < 2) { $rsync_short_args .= 'q'; }
-
-		# LVM path
-	}
-	elsif (Rsnapshot::Path::is_linux_lvm_path($src)) {
-
-		# take LVM snapshot and mount, reformat src into local path
-
-		unless (defined($config_vars{'linux_lvm_snapshotsize'})) {
-			bail("Missing required argument for LVM source: linux_lvm_snapshotsize");
-		}
-		unless (defined($config_vars{'linux_lvm_snapshotname'})) {
-			bail("Missing required argument for LVM source: linux_lvm_snapshotname");
-		}
-		unless (defined($config_vars{'linux_lvm_vgpath'})) {
-			bail("Missing required argument for LVM source: linux_lvm_vgpath");
-		}
-		unless (defined($config_vars{'linux_lvm_mountpath'})) {
-			bail("Missing required argument for LVM source: linux_lvm_mountpath");
-		}
-
-		$lvm_src = $src;
-
-		linux_lvm_snapshot_create(linux_lvm_parseurl($lvm_src));
-		$traps{"linux_lvm_snapshot"} = $lvm_src;
-		linux_lvm_mount(linux_lvm_parseurl($lvm_src));
-		$traps{"linux_lvm_mountpoint"} = 1;
-
-		# rewrite src to point to mount path
-		# - to avoid including the mountpath in the snapshot, change the working directory and use a relative source
-		$linux_lvm_oldpwd = cwd();
-		print_cmd("chdir($config_vars{'linux_lvm_mountpath'})");
-		if (0 == $test) {
-			$result = chdir($config_vars{'linux_lvm_mountpath'});
-			if (0 == $result) {
-				bail("Could not change directory to \"$config_vars{'linux_lvm_mountpath'}\"");
-			}
-		}
-
-		$src = './' . (linux_lvm_parseurl($lvm_src))[2];
-
-	}
-
-	# this should have already been validated once, but better safe than sorry
-	else {
-		bail("Could not understand source \"$src\" in backup_lowest_interval()");
-	}
+	# apply the source kind rules (local, ssh, anonymous rsync, cwrsync, LVM)
+	my $lvm = { oldpwd => $linux_lvm_oldpwd, lvm_src => $lvm_src };
+	$src = _rsync_apply_source_kind( $src, $ssh_args, \$rsync_short_args, \@rsync_long_args_stack, $lvm );
+	$linux_lvm_oldpwd = $lvm->{oldpwd};
+	$lvm_src          = $lvm->{lvm_src};
 
 	# if we're using --link-dest, we'll need to specify the link-dest directory target
 	# this varies depending on whether we're operating on the lowest interval or doing a 'sync'
@@ -3387,158 +3433,487 @@ sub rsync_backup_point {
 		}
 	}
 
-	# SPECIAL EXCEPTION:
-	#   If we're using --link-dest AND the source is a file AND we have a copy from the last time,
-	#   manually link interval.1/foo to interval.0/foo
-	#
-	#   This is necessary because --link-dest only works on directories
-	#
-	if (   (1 == $link_dest)
-		&& (Rsnapshot::Path::is_file($src))
-		&& defined($interval_link_dest)
-		&& defined($interval_num_link_dest)
-		&& (-f "$config_vars{'snapshot_root'}/$interval_link_dest.$interval_num_link_dest/$$bp_ref{'dest'}")
-	  ) {
-
-		# these are both "destination" paths, but we're moving from .1 to .0
-		my $srcpath;
-		my $destpath;
-
-		$srcpath =
-		  "$config_vars{'snapshot_root'}/$interval_link_dest.$interval_num_link_dest/$$bp_ref{'dest'}";
-
-		if ($interval eq 'sync') {
-			$destpath = "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}";
-		}
-		else {
-			$destpath = "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}";
-		}
-
-		print_cmd("ln $srcpath $destpath");
-
-		if (0 == $test) {
-			$result = link("$srcpath", "$destpath");
-
-			if (!defined($result) or (0 == $result)) {
-				print_err("link(\"$srcpath\", \"$destpath\") failed", 2);
-				syslog_err("link(\"$srcpath\", \"$destpath\") failed");
-			}
-		}
-	}
+	_rsync_link_source_file( $bp_ref, $interval, $interval_link_dest, $interval_num_link_dest, $src );
 
 	# put a trailing slash on the source if we know it's a directory and it doesn't have one
 	if ((-d "$src") && ($$bp_ref{'src'} !~ /\/$/)) {
 		$src .= '/';
 	}
 
-	# BEGIN RSYNC COMMAND ASSEMBLY
-	#   take care not to introduce blank elements into the array,
-	#   since it can confuse rsync, which in turn causes strange errors
-	#
-	@cmd_stack = ();
-	#
-	# rsync command
-	push(@cmd_stack, $config_vars{'cmd_rsync'});
-	#
-	# rsync short args
-	if (defined($rsync_short_args) && ($rsync_short_args ne '')) {
-		push(@cmd_stack, $rsync_short_args);
-	}
-	#
-	# rsync long args
-	if (@rsync_long_args_stack && (scalar(@rsync_long_args_stack) > 0)) {
-		foreach my $tmp_long_arg (@rsync_long_args_stack) {
-			if (defined($tmp_long_arg) && ($tmp_long_arg ne '')) {
-				push(@cmd_stack, $tmp_long_arg);
-			}
-		}
-	}
-	#
-	# src
-	push(@cmd_stack, "$src");
-	#
-	# dest
-	if ($interval eq 'sync') {
-		push(@cmd_stack, "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}");
-	}
-	else {
-		push(@cmd_stack, "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}");
-	}
-	#
-	# END RSYNC COMMAND ASSEMBLY
+	my @cmd_stack = _rsync_assemble_command(
+		$interval, $bp_ref, $src, $rsync_short_args, \@rsync_long_args_stack
+	);
 
-	# RUN THE RSYNC COMMAND FOR THIS BACKUP POINT BASED ON THE @cmd_stack VARS
-	print_cmd(@cmd_stack);
+	$result = _rsync_run_command( $bp_ref, \@cmd_stack );
 
-	my $tryCount = 0;
-	$result = 1;
-	if (0 == $test) {
-		while ($tryCount < $rsync_numtries && $result != 0) {
+	_rsync_lvm_cleanup( $lvm_src, $linux_lvm_oldpwd, \$result );
 
-			if($tryCount > 0 && $rsync_wait_between_tries > 0) {
-				print_msg("retrying rsync in $rsync_wait_between_tries seconds", 5);
-				sleep($rsync_wait_between_tries);
-			}
-
-			# open rsync and capture STDOUT and STDERR
-			# the 3rd argument is undefined, that STDERR gets mashed into STDOUT and we
-			# don't have to care about getting both STREAMS together without mixing up time
-			my ($rsync_in, $rsync_out);
-			my $pid = open3($rsync_in, $rsync_out, undef, @cmd_stack)
-			  or die "Couldn't fork rsync: $!\n";
-
-			# add autoflush to get output by time and not at the end when rsync is finished
-			$rsync_out->autoflush();
-
-			while (<$rsync_out>) {
-				print_msg($_, 3);
-			}
-
-			waitpid($pid, 0);
-			$result = get_retval($?);
-			$tryCount += 1;
-		}
-
-		# now we see if rsync ran successfully, and what to do about it
-		if ($result != 0) {
-			# print warnings, and set this backup point to rollback if we're using --link-dest
-			handle_rsync_error($result, $bp_ref);
-		}
-		else {
-			print_msg("rsync succeeded", 5);
-		}
-	}
-
-	if (1 == $traps{"linux_lvm_mountpoint"} || 0 ne $traps{"linux_lvm_snapshot"}) {
-		print_cmd("chdir($linux_lvm_oldpwd)");
-		if (0 == $test) {
-			$result = chdir($linux_lvm_oldpwd);
-			if (0 == $result) {
-				bail("Could not change directory to \"$linux_lvm_oldpwd\"");
-			}
-		}
-	}
-
-	# delete the traps manually
-	# umount LVM Snapshot if it is mounted
-	if (1 == $traps{"linux_lvm_mountpoint"}) {
-		$traps{"linux_lvm_mountpoint"} = 0;
-		linux_lvm_unmount();
-	}
-
-	# destroy snapshot created by rsnapshot
-	if (0 ne $traps{"linux_lvm_snapshot"}) {
-		$traps{"linux_lvm_snapshot"} = 0;
-		linux_lvm_snapshot_del(linux_lvm_parseurl($lvm_src));
-	}
+	return;
 }
 
+
+# config-file rsync/ssh arguments override the built-in defaults
+sub _rsync_config_args {
+	my ( $rsync_short_args, $rsync_long_args, $ssh_args ) = @_;
+
+		# if the config file specified rsync or ssh args, use those instead of the hard-coded defaults in the program
+		if (defined($config_vars{'rsync_short_args'})) {
+			$rsync_short_args = $config_vars{'rsync_short_args'};
+		}
+		if (defined($config_vars{'rsync_long_args'})) {
+			$rsync_long_args = $config_vars{'rsync_long_args'};
+		}
+		if (defined($config_vars{'ssh_args'})) {
+			$ssh_args = $config_vars{'ssh_args'};
+		}
+
+	return ( $rsync_short_args, $rsync_long_args, $ssh_args );
+}
+
+# returns to the original directory and tears down any LVM snapshot that
+# rsync_backup_point created
+sub _rsync_lvm_cleanup {
+	my ( $lvm_src, $linux_lvm_oldpwd, $result_ref ) = @_;
+
+	my $result = ${$result_ref};
+
+		if (1 == $traps{"linux_lvm_mountpoint"} || 0 ne $traps{"linux_lvm_snapshot"}) {
+			print_cmd("chdir($linux_lvm_oldpwd)");
+			if (0 == $test) {
+				$result = chdir($linux_lvm_oldpwd);
+				if (0 == $result) {
+					bail("Could not change directory to \"$linux_lvm_oldpwd\"");
+				}
+			}
+		}
+
+		# delete the traps manually
+		# umount LVM Snapshot if it is mounted
+		if (1 == $traps{"linux_lvm_mountpoint"}) {
+			$traps{"linux_lvm_mountpoint"} = 0;
+			linux_lvm_unmount();
+		}
+
+		# destroy snapshot created by rsnapshot
+		if (0 ne $traps{"linux_lvm_snapshot"}) {
+			$traps{"linux_lvm_snapshot"} = 0;
+			linux_lvm_snapshot_del(linux_lvm_parseurl($lvm_src));
+		}
+
+	$$result_ref = $result;
+
+	return;
+}
 #
+
+# finds the most recent snapshot that can serve as a --link-dest target
+sub _rsync_find_link_dest {
+	my ( $interval, $bp_ref, $start_num ) = @_;
+
+	my $interval_link_dest;
+	my $interval_num_link_dest;
+
+		# look for the most recent link_dest target directory
+		# loop through all snapshots until we find the first match
+		foreach my $i_ref (@intervals) {
+			if (defined($$i_ref{'number'})) {
+				for (my $i = $start_num; $i < $$i_ref{'number'}; $i++) {
+					my $i_check;
+					if ($test && $interval ne 'sync') {
+
+						# A real run would already have rotated the snapshots up, but this test run hasn't.
+						# Hence, to know whether $i would exist at this point of a real run, we must check for $i - 1.
+						$i_check = $i - 1;
+					}
+					else {
+						$i_check = $i;
+					}
+
+					# once we find a valid link_dest target, the search is over
+					if (-e "$config_vars{'snapshot_root'}/$$i_ref{'interval'}.$i_check/$$bp_ref{'dest'}") {
+						if (!defined($interval_link_dest) && !defined($interval_num_link_dest)) {
+							$interval_link_dest     = $$i_ref{'interval'};
+							$interval_num_link_dest = $i;
+						}
+
+						# we'll still loop through the outer loop a few more times, but the defined() check above
+						# will make sure the first match wins
+						last;
+					}
+				}
+			}
+		}
+
+	return ( $interval_link_dest, $interval_num_link_dest );
+}
+
+# true when this destination already failed and is waiting for a rollback
+sub _rsync_is_rolled_back {
+	my ( $bp_ref, $src ) = @_;
+
+		# check to see if this destination path has already failed
+		# if it's set to be rolled back, skip out now
+		foreach my $rollback_point (@rollback_points) {
+			if (defined($rollback_point)) {
+				my $tmp_dest           = $$bp_ref{'dest'};
+				my $tmp_rollback_point = $rollback_point;
+
+				# don't compare the slashes at the end
+				$tmp_dest           = Rsnapshot::Path::remove_trailing_slash($tmp_dest);
+				$tmp_rollback_point = Rsnapshot::Path::remove_trailing_slash($tmp_rollback_point);
+
+				if ("$tmp_dest" eq "$tmp_rollback_point") {
+					print_warn("$src skipped due to rollback plan", 2);
+					syslog_warn("$src skipped due to rollback plan");
+					return 1;
+				}
+			}
+		}
+
+	return 0;
+}
 # split a LVM backup source into vgname volname and path
 #
 # 1. parameter: full LVM source
 #
 # returns: vgname, volname, path as array
+
+# merges the per-backup-point options over the global rsync/ssh arguments
+# per-backup-point options replace or extend the global rsync/ssh arguments;
+# order matters: the plain *_args entries come before the extra_*_args entries
+my @RSYNC_POINT_OPTIONS = (
+	[
+		'rsync_short_args',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{short} = $value;
+		}
+	],
+	[
+		'extra_rsync_short_args',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{short} .= '-' if ( !$a->{short} );
+			$a->{short} .= substr $value, 1;
+		}
+	],
+	[
+		'rsync_long_args',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{long} = [ split_long_args_with_quotes( 'rsync_long_args (for a backup point)', $value ) ];
+		}
+	],
+	[
+		'extra_rsync_long_args',
+		sub {
+			my ( $value, $a ) = @_;
+			push(
+				@{ $a->{long} },
+				split_long_args_with_quotes( 'extra_rsync_long_args (for a backup point)', $value )
+			);
+		}
+	],
+	[
+		'ssh_args',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{ssh} = $value;
+		}
+	],
+	[
+		'extra_ssh_args',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{ssh} .= ' ' . $value;
+		}
+	],
+	[
+		'one_fs',
+		sub {
+			my ( $value, $a ) = @_;
+			$a->{short} .= 'x' if ( 1 == $value );
+		}
+	],
+);
+
+sub _rsync_apply_point_opts {
+	my ( $bp_ref, $short_ref, $long_ref, $ssh_ref ) = @_;
+
+	my $args = {
+		short => $$short_ref,
+		long  => $long_ref,
+		ssh   => $$ssh_ref,
+	};
+
+	my $opts = $$bp_ref{'opts'};
+
+	if ($opts) {
+		for my $option (@RSYNC_POINT_OPTIONS) {
+			my ( $name, $apply ) = @$option;
+			next unless defined $opts->{$name};
+			$apply->( $opts->{$name}, $args );
+		}
+	}
+
+	# one_fs from the config applies unless the backup point set its own
+	my $point_set_one_fs = $opts && defined $opts->{one_fs};
+	if ( !$point_set_one_fs && $one_fs ) {
+		$args->{short} .= 'x';
+	}
+
+	$$short_ref = $args->{short};
+	$$ssh_ref   = $args->{ssh};
+
+	return;
+}
+
+# applies the source-kind rules (local, ssh, anonymous rsync, cwrsync, LVM)
+# and returns the (possibly rewritten) source path
+sub _rsync_apply_source_kind {
+	my ( $src, $ssh_args, $short_ref, $long_ref, $lvm ) = @_;
+
+	my $rsync_short_args      = $$short_ref;
+	my @rsync_long_args_stack = @$long_ref;
+	my $linux_lvm_oldpwd      = $lvm->{oldpwd};
+	my $lvm_src               = $lvm->{lvm_src};
+	my $result                = undef;
+
+		# SEE WHAT KIND OF SOURCE WE'RE DEALING WITH
+		#
+		# local filesystem
+		if (Rsnapshot::Path::is_real_local_abs_path($src)) {
+
+			# no change
+
+			# if this is a user@host:/path (or ...:./path, or ...:~/...), use ssh
+		}
+		elsif (Rsnapshot::Path::is_ssh_path($src)) {
+
+			# if we have any args for SSH, add them
+			if (defined($ssh_args)) {
+				push(@rsync_long_args_stack, "--rsh=$config_vars{'cmd_ssh'} $ssh_args");
+
+			}
+
+			# no arguments is the default
+			else {
+				push(@rsync_long_args_stack, "--rsh=$config_vars{'cmd_ssh'}");
+			}
+
+			# anonymous rsync
+		}
+		elsif (Rsnapshot::Path::is_anon_rsync_path($src)) {
+
+			# make rsync quiet if we're running in quiet mode
+			if ($verbose < 2) { $rsync_short_args .= 'q'; }
+
+			# cwrsync path
+		}
+		elsif (Rsnapshot::Path::is_cwrsync_path($src)) {
+
+			# make rsync quiet if we're running in quiet mode
+			if ($verbose < 2) { $rsync_short_args .= 'q'; }
+
+			# LVM path
+		}
+		elsif (Rsnapshot::Path::is_linux_lvm_path($src)) {
+
+			# take LVM snapshot and mount, reformat src into local path
+
+			unless (defined($config_vars{'linux_lvm_snapshotsize'})) {
+				bail("Missing required argument for LVM source: linux_lvm_snapshotsize");
+			}
+			unless (defined($config_vars{'linux_lvm_snapshotname'})) {
+				bail("Missing required argument for LVM source: linux_lvm_snapshotname");
+			}
+			unless (defined($config_vars{'linux_lvm_vgpath'})) {
+				bail("Missing required argument for LVM source: linux_lvm_vgpath");
+			}
+			unless (defined($config_vars{'linux_lvm_mountpath'})) {
+				bail("Missing required argument for LVM source: linux_lvm_mountpath");
+			}
+
+			$lvm_src = $src;
+
+			linux_lvm_snapshot_create(linux_lvm_parseurl($lvm_src));
+			$traps{"linux_lvm_snapshot"} = $lvm_src;
+			linux_lvm_mount(linux_lvm_parseurl($lvm_src));
+			$traps{"linux_lvm_mountpoint"} = 1;
+
+			# rewrite src to point to mount path
+			# - to avoid including the mountpath in the snapshot, change the working directory and use a relative source
+			$linux_lvm_oldpwd = cwd();
+			print_cmd("chdir($config_vars{'linux_lvm_mountpath'})");
+			if (0 == $test) {
+				$result = chdir($config_vars{'linux_lvm_mountpath'});
+				if (0 == $result) {
+					bail("Could not change directory to \"$config_vars{'linux_lvm_mountpath'}\"");
+				}
+			}
+
+			$src = './' . (linux_lvm_parseurl($lvm_src))[2];
+
+		}
+		# this should have already been validated once, but better safe than sorry
+		else {
+			bail("Could not understand source \"$src\" in backup_lowest_interval()");
+		}
+
+	$$short_ref    = $rsync_short_args;
+	@$long_ref     = @rsync_long_args_stack;
+	$lvm->{oldpwd} = $linux_lvm_oldpwd;
+	$lvm->{lvm_src} = $lvm_src;
+
+	return $src;
+}
+
+# --link-dest only works on directories: when the source is a file and the
+# previous snapshot has a copy, hard link it by hand
+sub _rsync_link_source_file {
+	my ( $bp_ref, $interval, $interval_link_dest, $interval_num_link_dest, $src ) = @_;
+
+	my $result = undef;
+
+		# SPECIAL EXCEPTION:
+		#   If we're using --link-dest AND the source is a file AND we have a copy from the last time,
+		#   manually link interval.1/foo to interval.0/foo
+		#
+		#   This is necessary because --link-dest only works on directories
+		#
+		if (   (1 == $link_dest)
+			&& (Rsnapshot::Path::is_file($src))
+			&& defined($interval_link_dest)
+			&& defined($interval_num_link_dest)
+			&& (-f "$config_vars{'snapshot_root'}/$interval_link_dest.$interval_num_link_dest/$$bp_ref{'dest'}")
+		  ) {
+
+			# these are both "destination" paths, but we're moving from .1 to .0
+			my $srcpath;
+			my $destpath;
+
+			$srcpath =
+			  "$config_vars{'snapshot_root'}/$interval_link_dest.$interval_num_link_dest/$$bp_ref{'dest'}";
+
+			if ($interval eq 'sync') {
+				$destpath = "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}";
+			}
+			else {
+				$destpath = "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}";
+			}
+
+			print_cmd("ln $srcpath $destpath");
+
+			if (0 == $test) {
+				$result = link("$srcpath", "$destpath");
+
+				if (!defined($result) or (0 == $result)) {
+					print_err("link(\"$srcpath\", \"$destpath\") failed", 2);
+					syslog_err("link(\"$srcpath\", \"$destpath\") failed");
+				}
+			}
+		}
+	return;
+}
+
+# builds the rsync argv for one backup point
+sub _rsync_assemble_command {
+	my ( $interval, $bp_ref, $src, $rsync_short_args, $long_ref ) = @_;
+
+	my @rsync_long_args_stack = @$long_ref;
+	my @cmd_stack             = ();
+
+		# BEGIN RSYNC COMMAND ASSEMBLY
+		#   take care not to introduce blank elements into the array,
+		#   since it can confuse rsync, which in turn causes strange errors
+		#
+		@cmd_stack = ();
+		#
+		# rsync command
+		push(@cmd_stack, $config_vars{'cmd_rsync'});
+		#
+		# rsync short args
+		if (defined($rsync_short_args) && ($rsync_short_args ne '')) {
+			push(@cmd_stack, $rsync_short_args);
+		}
+		#
+		# rsync long args
+		if (@rsync_long_args_stack && (scalar(@rsync_long_args_stack) > 0)) {
+			foreach my $tmp_long_arg (@rsync_long_args_stack) {
+				if (defined($tmp_long_arg) && ($tmp_long_arg ne '')) {
+					push(@cmd_stack, $tmp_long_arg);
+				}
+			}
+		}
+		#
+		# src
+		push(@cmd_stack, "$src");
+		#
+		# dest
+		if ($interval eq 'sync') {
+			push(@cmd_stack, "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}");
+		}
+		else {
+			push(@cmd_stack, "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}");
+		}
+		#
+
+	return @cmd_stack;
+}
+
+# runs rsync for one backup point, retrying up to rsync_numtries times,
+# and hands failures to handle_rsync_error
+sub _rsync_run_command {
+	my ( $bp_ref, $cmd_ref ) = @_;
+
+	my @cmd_stack = @$cmd_ref;
+	my $result    = 1;
+
+		# RUN THE RSYNC COMMAND FOR THIS BACKUP POINT BASED ON THE @cmd_stack VARS
+		print_cmd(@cmd_stack);
+
+		my $tryCount = 0;
+		$result = 1;
+		if (0 == $test) {
+			while ($tryCount < $rsync_numtries && $result != 0) {
+
+				if($tryCount > 0 && $rsync_wait_between_tries > 0) {
+					print_msg("retrying rsync in $rsync_wait_between_tries seconds", 5);
+					sleep($rsync_wait_between_tries);
+				}
+
+				# open rsync and capture STDOUT and STDERR
+				# the 3rd argument is undefined, that STDERR gets mashed into STDOUT and we
+				# don't have to care about getting both STREAMS together without mixing up time
+				my ($rsync_in, $rsync_out);
+				my $pid = open3($rsync_in, $rsync_out, undef, @cmd_stack)
+				  or die "Couldn't fork rsync: $!\n";
+
+				# add autoflush to get output by time and not at the end when rsync is finished
+				$rsync_out->autoflush();
+
+				while (<$rsync_out>) {
+					print_msg($_, 3);
+				}
+
+				waitpid($pid, 0);
+				$result = get_retval($?);
+				$tryCount += 1;
+			}
+
+			# now we see if rsync ran successfully, and what to do about it
+			if ($result != 0) {
+				# print warnings, and set this backup point to rollback if we're using --link-dest
+				handle_rsync_error($result, $bp_ref);
+			}
+			else {
+				print_msg("rsync succeeded", 5);
+			}
+		}
+
+	return $result;
+}
+
 sub linux_lvm_parseurl() {
 	my $src = shift @_;
 
