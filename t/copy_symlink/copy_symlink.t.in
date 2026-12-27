@@ -1,0 +1,45 @@
+#!@PERL@
+
+use strict;
+use warnings;
+use Test::More tests => 5;
+use File::Path qw(make_path);
+use File::Find qw(find);
+use SysWrap;
+
+# copy_symlink() had once been deleted by a refactor and the suite never
+# noticed: nothing copied a symlink. This test drives the rsync-less copy path
+# (native_cp_al via cmd_cp) over a tree that contains a symlink.
+
+my $root = "@SNAP@";
+my $src  = "@TEMP@/b";
+my $link = "$src/link-to-a";
+
+ok( !remove_snapshot_root(), 'snapshot root does not exist before the test' );
+
+make_path($src);
+unlink $link if -l $link;
+symlink( "@TEMP@/a", $link ) or die "cannot create symlink: $!";
+
+ok( 0 == rsnapshot("-c @TEST@/copy_symlink/conf/copy_symlink.conf sync"),
+	'sync ran' );
+
+ok( -d "$root/.sync/b", 'the synced tree exists' );
+
+# the rotation copies .sync to hourly.0 with cp_al, which handles symlinks
+ok( 0 == rsnapshot("-c @TEST@/copy_symlink/conf/copy_symlink.conf hourly"),
+	'hourly ran' );
+
+my @copied;
+find(
+	{
+		no_chdir => 1,
+		wanted   => sub {
+			push @copied, $File::Find::name if -l $File::Find::name && $File::Find::name =~ m{link-to-a\z};
+		},
+	},
+	"$root/hourly.0"
+);
+
+ok( @copied && readlink( $copied[0] ) =~ m{/a\z},
+	'the symlink was recreated by the copy path and points at the same target' );

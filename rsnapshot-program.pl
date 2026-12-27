@@ -4077,6 +4077,106 @@ sub safe_rename {
 # without following symlinks
 # returns 1 upon success (or if lchown() not present)
 # returns 0 on failure
+sub copy_symlink {
+	my $src    = shift(@_);
+	my $dest   = shift(@_);
+	my $st     = undef;
+	my $result = undef;
+
+	my $link_deref_path = undef;
+
+	# make sure it's actually a symlink
+	if (!-l "$src") {
+		print_err("Warning! \"$src\" not a symlink in copy_symlink()", 2);
+		return (0);
+	}
+
+	# make sure we aren't clobbering the destination
+	if (-e "$dest") {
+		print_err("Warning! \"$dest\" exists!", 2);
+		return (0);
+	}
+
+	# LSTAT
+	$st = lstat("$src");
+	if (!defined($st)) {
+		print_err("Warning! lstat(\"$src\") failed", 2);
+		return (0);
+	}
+
+	# CREATE THE SYMLINK
+	# This is done in two steps:
+	# Reading/dereferencing the link, and creating a new one
+	#
+	# Why not just hard link the symlink?
+	# see http://www.rsnapshot.org/security/2005/001.html
+	# and also msgid <5036B23B.3000606@scubaninja.com> on
+	# rsnapshot-discuss, on 2012-08-23
+	#
+	# Step 1: READ THE LINK
+	if (($verbose > 4) or ($loglevel > 4)) {
+		my $cmd_string = "readlink(\"$src\")\n";
+
+		if ($verbose > 4) {
+			print_cmd($cmd_string);
+		}
+		elsif ($loglevel > 4) {
+			log_msg($cmd_string, 4);
+		}
+	}
+	$link_deref_path = readlink("$src");
+	if (!defined($link_deref_path)) {
+		print_err("Warning! Could not readlink(\"$src\")", 2);
+		return (0);
+	}
+	#
+	# Step 2: RECREATE THE LINK
+	if (($verbose > 4) or ($loglevel > 4)) {
+		my $cmd_string = "symlink(\"$link_deref_path\", \"$dest\")\n";
+
+		if ($verbose > 4) {
+			print_cmd($cmd_string);
+		}
+		elsif ($loglevel > 4) {
+			log_msg($cmd_string, 4);
+		}
+	}
+	$result = symlink("$link_deref_path", "$dest");
+	if (0 == $result) {
+		print_err("Warning! Could not symlink(\"$link_deref_path\"), \"$dest\")", 2);
+		return (0);
+	}
+
+	# CHOWN DEST (if root)
+	if (0 == $<) {
+
+		# make sure the symlink even exists
+		if (-e "$dest") {
+
+			# print and/or log this if necessary
+			if (($verbose > 4) or ($loglevel > 4)) {
+				my $cmd_string = "safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");";
+
+				if ($verbose > 4) {
+					print_cmd($cmd_string);
+				}
+				elsif ($loglevel > 4) {
+					log_msg($cmd_string, 4);
+				}
+			}
+
+			$result = safe_chown($st->uid, $st->gid, "$dest");
+
+			if (0 == $result) {
+				print_err("Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\")", 2);
+				return (0);
+			}
+		}
+	}
+
+	return (1);
+}
+
 sub safe_chown {
 	my $uid      = shift(@_);
 	my $gid      = shift(@_);

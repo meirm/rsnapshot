@@ -69,4 +69,47 @@ for my $file (@files) {
 	}
 }
 
+# every qualified call Pkg::name( must point at a sub that exists in the module
+for my $file (@files) {
+	open my $fh, '<', $file or next;
+	my $source = do { local $/; <$fh> };
+	close $fh;
+
+	my @calls;
+	while ( $source =~ /^\s*(?:\#.*)?$/mg ) { }    # keep pos() sane
+	my $doc = PPI::Document->new( \$source ) or next;
+	for my $token ( @{ $doc->find('PPI::Token::Word') || [] } ) {
+		my $name = $token->content;
+		next unless $name =~ /^(Rsnapshot|Agentic)::([A-Za-z:]+)::(\w+)$/;
+
+		# only actual calls: a word followed by an argument list
+		my $next = $token->snext_sibling;
+		next unless $next && $next->isa('PPI::Structure::List');
+		my ( $pkg, $sub ) = ( $1 . '::' . $2, $3 );
+		my $path = "lib/" . join( '/', split /::/, $pkg ) . ".pm";
+		unless ( -f $path ) {
+			printf "%s:%d: call to %s but %s does not exist\n", $file, $token->line_number, $name, $path;
+			$bad++;
+			next;
+		}
+		push @calls, [ $pkg, $sub, $token->line_number ];
+	}
+
+	my %seen;
+	for my $call (@calls) {
+		my ( $pkg, $sub, $line ) = @$call;
+		next if $seen{$pkg}{$sub}++;
+
+		my $path = "lib/" . join( '/', split /::/, $pkg ) . ".pm";
+		open my $mfh, '<', $path or next;
+		my $msrc = do { local $/; <$mfh> };
+		close $mfh;
+
+		unless ( $msrc =~ /^(?:sub|fun)\s+\Q$sub\E\b/m ) {
+			printf "%s:%d: call to %s::%s but no sub %s in %s\n", $file, $line, $pkg, $sub, $sub, $path;
+			$bad++;
+		}
+	}
+}
+
 exit( $bad ? 1 : 0 );
