@@ -15,9 +15,9 @@ ltmain.sh
 missing
 Makefile
 Makefile.in
-rsnapshot
+/rsnapshot
 rsnapshot-*.tar.gz
-rsnapshot-diff
+/rsnapshot-diff
 rsnapshot-diff.1
 rsnapshot.1
 rsnapshot.conf.default
