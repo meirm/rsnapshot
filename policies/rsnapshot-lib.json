@@ -1,7 +1,7 @@
 {
   "name": "rsnapshot-lib",
   "version": 1,
-  "description": "Policy for new library modules under lib/Rsnapshot/. These files are written under the full Agentic Perl profile: Agentic::Strict is required, every construct ban is on, and subroutines are small. lib/Rsnapshot/Command.pm is the single audited place that spawns processes, so it is excluded here and covered by policies/rsnapshot.json instead.",
+  "description": "Policy for library modules under lib/Rsnapshot/: the full strict profile (Agentic::Strict, all construct bans, 30-line subs, cc 8, nesting 3, 300-line files). lib/Rsnapshot/Command.pm is the one audited module that spawns processes. Modules that were moved out of the monolith and still carry legacy-shaped functions are listed in policies/rsnapshot-legacy.json instead, and move back here as they are tidied.",
   "rules": {
     "string_eval": 1,
     "symbolic_ref": 1,
@@ -14,15 +14,25 @@
     "dynamic_require": 1,
     "format": 1,
     "no_strict": 1,
-    "require_use": ["Agentic::Strict"],
+    "require_use": [
+      "Agentic::Strict"
+    ],
     "max_sub_lines": 30,
     "max_complexity": 8,
     "max_nesting": 3,
     "max_file_lines": 300,
-    "forbid_modules": ["LWP", "HTTP::Tiny", "Net::*", "DBI"],
+    "forbid_modules": [
+      "LWP",
+      "HTTP::Tiny",
+      "Net::*",
+      "DBI"
+    ],
     "exclude_paths": [
       "lib/Agentic/*.pm",
-      "lib/Rsnapshot/Command.pm"
+      "lib/Rsnapshot/Command.pm",
+      "lib/Rsnapshot/Config/Upgrade.pm",
+      "lib/Rsnapshot/Diff.pm",
+      "lib/Rsnapshot/Lock.pm"
     ],
     "layers": []
   }

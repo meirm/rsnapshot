@@ -47,6 +47,9 @@ use Rsnapshot::Log;                      # output, logfile, syslog
 use Rsnapshot::Config::Error;            # config_err
 use Rsnapshot::Config::Parser;           # parse_config_file
 use Rsnapshot::Config::Options;          # per-backup-point options
+use Rsnapshot::Config::Upgrade;          # upgrade-config-file
+use Rsnapshot::Lock;                     # the lockfile
+use Rsnapshot::Diff;                     # diff and du
 use Rsnapshot::Display;                  # command lines and dates
 
 use DirHandle;                 # DirHandle()
@@ -209,6 +212,7 @@ my $state = Rsnapshot::State->new(
 		link_dest               => \$link_dest,
 		default_ssh_args        => \$default_ssh_args,
 		default_rsync_long_args => \$default_rsync_long_args,
+		default_du_args         => \$default_du_args,
 		intervals               => \@intervals,
 		backup_points           => \@backup_points,
 		reserved_words          => \@reserved_words,
@@ -298,7 +302,7 @@ my @RSYNC_POINT_OPTIONS = (
 		'rsync_long_args',
 		sub {
 			my ( $value, $a ) = @_;
-			$a->{long} = [ split_long_args_with_quotes( 'rsync_long_args (for a backup point)', $value ) ];
+			$a->{long} = [ Rsnapshot::Command::split_long_args_with_quotes( $state,  'rsync_long_args (for a backup point)', $value ) ];
 		}
 	],
 	[
@@ -307,7 +311,7 @@ my @RSYNC_POINT_OPTIONS = (
 			my ( $value, $a ) = @_;
 			push(
 				@{ $a->{long} },
-				split_long_args_with_quotes( 'extra_rsync_long_args (for a backup point)', $value )
+				Rsnapshot::Command::split_long_args_with_quotes( $state,  'extra_rsync_long_args (for a backup point)', $value )
 			);
 		}
 	],
@@ -363,10 +367,10 @@ elsif ($cmd eq 'version-only') {
 	show_version_only();
 }
 elsif ($cmd eq 'check-config-version') {
-	check_config_version();
+	Rsnapshot::Config::Upgrade::check_config_version( $state, );
 }
 elsif ($cmd eq 'upgrade-config-file') {
-	upgrade_config_file();
+	Rsnapshot::Config::Upgrade::upgrade_config_file( $state, );
 }
 
 # if we're just doing a configtest, set that flag
@@ -398,10 +402,10 @@ if (1 == $do_configtest) {
 # if we're just using "du" or "rsnapshot-diff" to check the disk space, do it now (and exit)
 # these commands are down here because they needs to know the contents of the config file
 if ($cmd eq 'du') {
-	show_disk_usage();
+	Rsnapshot::Diff::show_disk_usage( $state, );
 }
 elsif ($cmd eq 'diff') {
-	show_rsnapshot_diff();
+	Rsnapshot::Diff::show_rsnapshot_diff( $state, );
 }
 elsif ($cmd eq 'get-latest-snapshot') {
 	show_latest_snapshot();
@@ -419,7 +423,7 @@ set_posix_locale();
 
 # if we're using a lockfile, try to add it
 # (the program will bail if one exists and it's not stale)
-add_lockfile();
+Rsnapshot::Lock::add_lockfile( $state, );
 
 # create snapshot_root if it doesn't exist (and no_create_root != 1)
 create_snapshot_root();
@@ -440,7 +444,7 @@ handle_interval($cmd);
 # however, this will have already been done if use_lazy_deletes is turned
 #   on, and there may be a lockfile from another process now in place,
 #   so in that case don't just blindly delete!
-remove_lockfile() unless ($use_lazy_deletes);
+Rsnapshot::Lock::remove_lockfile( $state, ) unless ($use_lazy_deletes);
 
 # if we got this far, the program is done running
 # write to the log and syslog with the status of the outcome
@@ -989,7 +993,7 @@ sub bail {
 
 	# get rid of the lockfile, if it exists
 	if (0 == $stop_on_stale_lockfile) {
-		remove_lockfile();
+		Rsnapshot::Lock::remove_lockfile( $state, );
 	}
 
 	# exit showing an error
@@ -999,15 +1003,6 @@ sub bail {
 # accepts a string (or an array)
 # prints the string, but separates it across multiple lines with backslashes if necessary
 # also logs the command, but on a single line
-sub _run_cmd_stack {
-	my ($stack, $opts) = @_;
-
-	my @argv = @$stack;
-	my $program = shift(@argv);
-
-	return Rsnapshot::Command::run( $program, \@argv, $opts || {} );
-}
-
 
 # accepts a string
 # wraps the text to fit in 80 columns with backslashes at the end of each wrapping line
@@ -1079,76 +1074,6 @@ sub _run_cmd_stack {
 # if a lockfile exists, we try to read it (and stop if we can't) to get a PID,
 # then see if that PID exists.  If it does, we stop, otherwise we assume it's
 # a stale lock and remove it first.
-sub add_lockfile {
-
-	# if we don't have a lockfile defined, just return undef
-	if (!defined($config_vars{'lockfile'})) {
-		return (undef);
-	}
-
-	my $lockfile = $config_vars{'lockfile'};
-
-	# valid?
-	if (0 == Rsnapshot::Path::is_valid_local_abs_path($lockfile)) {
-		Rsnapshot::Log::print_err( $state, "Lockfile $lockfile is not a valid file name", 1);
-		Rsnapshot::Log::syslog_err( $state, "Lockfile $lockfile is not a valid file name");
-		exit(1);
-	}
-
-	# does a lockfile already exist?
-	if (1 == Rsnapshot::Path::is_real_local_abs_path($lockfile)) {
-		if (!open(LOCKFILE, $lockfile)) {
-			Rsnapshot::Log::print_err( $state, "Lockfile $lockfile exists and can't be read, can not continue!", 1);
-			Rsnapshot::Log::syslog_err( $state, "Lockfile $lockfile exists and can't be read, can not continue");
-			exit(1);
-		}
-		my $pid = <LOCKFILE> || "";
-		chomp($pid);
-		close(LOCKFILE);
-		if ($pid =~ m/^[0-9]+$/ && kill(0, $pid)) {
-			Rsnapshot::Log::print_err( $state, "Lockfile $lockfile exists and so does its process, can not continue");
-			Rsnapshot::Log::syslog_err( $state, "Lockfile $lockfile exists and so does its process, can not continue");
-			exit(1);
-		}
-		else {
-			if (1 == $stop_on_stale_lockfile) {
-				Rsnapshot::Log::print_err( $state, "Stale lockfile $lockfile detected. You need to remove it manually to continue", 1);
-				Rsnapshot::Log::syslog_err( $state, "Stale lockfile $lockfile detected. Exiting.");
-				exit(1);
-			}
-			else {
-				Rsnapshot::Log::print_warn( $state, "Removing stale lockfile $lockfile", 1);
-				Rsnapshot::Log::syslog_warn( $state, "Removing stale lockfile $lockfile");
-				remove_lockfile();
-			}
-		}
-	}
-
-	# create the lockfile
-	Rsnapshot::Display::print_cmd( $state, "echo $$ > $lockfile");
-
-	if (0 == $test) {
-
-		# sysopen() can do exclusive opens, whereas perl open() can not
-		my $result = sysopen(LOCKFILE, $lockfile, O_WRONLY | O_EXCL | O_CREAT, 0644);
-		if (!defined($result) || 0 == $result) {
-			Rsnapshot::Log::print_err( $state, "Could not write lockfile $lockfile: $!", 1);
-			Rsnapshot::Log::syslog_err( $state, "Could not write lockfile $lockfile");
-			exit(1);
-		}
-
-		# print PID to lockfile
-		print LOCKFILE $$;
-
-		$result = close(LOCKFILE);
-		if (!defined($result) || 0 == $result) {
-			Rsnapshot::Log::print_warn( $state, "Could not close lockfile $lockfile: $!", 2);
-		}
-	}
-
-	return (1);
-}
-
 # accepts no arguments
 #
 # returns undef if lockfile isn't defined in the config file
@@ -1159,49 +1084,6 @@ sub add_lockfile {
 #
 # we don't use bail() to exit on error, because that would call
 # this subroutine twice in the event of a failure
-sub remove_lockfile {
-
-	# if we don't have a lockfile defined, return undef
-	if (!defined($config_vars{'lockfile'})) {
-		return (undef);
-	}
-
-	my $lockfile = $config_vars{'lockfile'};
-	my $result   = undef;
-
-	if (-e "$lockfile") {
-		if (open(LOCKFILE, $lockfile)) {
-			my $locked_pid = <LOCKFILE> || "";
-			chomp($locked_pid);
-			close(LOCKFILE);
-			if ($locked_pid && $locked_pid != $$) {
-				Rsnapshot::Log::print_warn( $state, 
-					"About to remove lockfile $lockfile which belongs to a different process: $locked_pid (this is OK if it's a stale lock)"
-				);
-			}
-		}
-		else {
-			Rsnapshot::Log::print_err( $state, "Could not read lockfile $lockfile: $!", 0);
-			Rsnapshot::Log::syslog_err( $state, "Error! Could not read lockfile $lockfile: $!");
-			exit(1);
-		}
-		Rsnapshot::Display::print_cmd( $state, "rm -f $lockfile");
-		if (0 == $test) {
-			$result = unlink($lockfile);
-			if (0 == $result) {
-				Rsnapshot::Log::print_err( $state, "Could not remove lockfile $lockfile", 1);
-				Rsnapshot::Log::syslog_err( $state, "Error! Could not remove lockfile $lockfile");
-				exit(1);
-			}
-		}
-	}
-	else {
-		Rsnapshot::Log::print_msg( $state, "No need to remove non-existent lock $lockfile", 5);
-	}
-
-	return (1);
-}
-
 # accepts no arguments
 # returns nothing
 # sets the locale to POSIX (C) to mitigate some problems with the rmtree() command
@@ -1568,7 +1450,7 @@ sub _interval_finish_lazy_delete {
 
 	# remove the lockfile early: deleting the old tree can take a while and
 	# should not block other rsnapshot jobs
-	remove_lockfile();
+	Rsnapshot::Lock::remove_lockfile( $state, );
 
 	my $delete_dir = "$config_vars{'snapshot_root'}/_delete.$$";
 
@@ -1793,7 +1675,7 @@ sub rsync_backup_point {
 	# split up rsync long args into an array, paying attention to
 	# quoting - ideally we'd use Text::Balanced or similar, but that's
 	# only relatively recently gone into core
-	my @rsync_long_args_stack = split_long_args_with_quotes('rsync_long_args', $rsync_long_args);
+	my @rsync_long_args_stack = Rsnapshot::Command::split_long_args_with_quotes( $state, 'rsync_long_args', $rsync_long_args);
 
 	# create $interval.0/$$bp_ref{'dest'} or .sync/$$bp_ref{'dest'} directory if it doesn't exist
 	# (this may create the .sync dir, which is why we had to check for it above)
@@ -2275,7 +2157,7 @@ sub linux_lvm_snapshot_create {
 	if (0 == $test) {
 
 		# silence gratuitous lvcreate output
-		$result = _run_cmd_stack( \@cmd_stack, { stdout_null => 1 } );
+		$result = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack, { stdout_null => 1 } );
 
 		if ($result != 0) {
 			bail("Create LVM snapshot failed: $result");
@@ -2313,7 +2195,7 @@ sub linux_lvm_snapshot_del {
 	if (0 == $test) {
 
 		# silence gratuitous lvremove output
-		$result = _run_cmd_stack( \@cmd_stack, { stdout_null => 1 } );
+		$result = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack, { stdout_null => 1 } );
 
 		if ($result != 0) {
 			bail("Removal of LVM snapshot failed: $result");
@@ -2350,7 +2232,7 @@ sub linux_lvm_mount {
 
 	Rsnapshot::Display::print_cmd( $state, @cmd_stack);
 	if (0 == $test) {
-		$result = _run_cmd_stack( \@cmd_stack );
+		$result = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack );
 
 		if ($result != 0) {
 			bail("Mount LVM snapshot failed: $result");
@@ -2375,7 +2257,7 @@ sub linux_lvm_unmount {
 
 	Rsnapshot::Display::print_cmd( $state, @cmd_stack);
 	if (0 == $test) {
-		$result = _run_cmd_stack( \@cmd_stack );
+		$result = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack );
 
 		if ($result != 0) {
 			bail("Unmount LVM snapshot failed: $result");
@@ -2387,49 +2269,6 @@ sub linux_lvm_unmount {
 # the name is used for spitting out error messages
 #
 # returns a list
-sub split_long_args_with_quotes {
-	my ($argname, $argvalue) = @_;
-	my $inquotes = '';
-	my @stack    = ('');
-	for (my $i = 0; $i < length($argvalue); $i++) {
-		my $thischar = substr($argvalue, $i, 1);
-
-		# got whitespace and not in quotes? end this argument, start next
-		if ($thischar =~ /\s/ && !$inquotes) {
-			$#stack++;
-			next;
-
-			# not in quotes and got a quote? remember that we're in quotes
-			# NB the unnecessary \ are to appease emacs
-		}
-		elsif ($thischar =~ /[\'\"]/ && !$inquotes) {
-			$inquotes = $thischar;
-
-			# in quotes and got a different quote? no nesting allowed
-			#   more emacs appeasement
-		}
-		elsif ($thischar =~ /[\'\"]/ && $inquotes ne $thischar) {
-			Rsnapshot::Log::print_err( $state, "Nested quotes not allowed in $argname", 1);
-			Rsnapshot::Log::syslog_err( $state, "Nested quotes not allowed in $argname");
-			exit(1);
-
-			# in quotes and got a close quote
-		}
-		elsif ($thischar eq $inquotes) {
-			$inquotes = '';
-		}
-		else {
-			$stack[-1] .= $thischar;
-		}
-	}
-	if ($inquotes) {
-		Rsnapshot::Log::print_err( $state, "Unbalanced quotes in $argname", 1);
-		Rsnapshot::Log::syslog_err( $state, "Unbalanced quotes in $argname");
-		exit(1);
-	}
-	return @stack;
-}
-
 # accepts rsync exit code, backup_point_ref
 # prints out an appropriate error message (and logs it)
 # also adds destination path to the rollback queue if link_dest is enabled
@@ -3580,7 +3419,7 @@ sub rsync_cleanup_after_native_cp_al {
 	Rsnapshot::Display::print_cmd( $state, @cmd_stack);
 
 	if (0 == $test) {
-		my $result = _run_cmd_stack( \@cmd_stack );
+		my $result = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack );
 
 		if ($result != 0) {
 
@@ -3699,226 +3538,13 @@ sub cmd_rm_rf {
 # this subroutine isn't like a lot of the "real" ones that write to logfiles, etc.
 # that's why the print_* subroutines aren't used here.
 #
-sub show_disk_usage {
-	my $cmd_du    = 'du';
-	my $du_args   = $default_du_args;
-	my $dest_path = '';
-	my $retval;
-
-	# first, make sure we have permission to see the snapshot root
-	if (!-r "$config_vars{'snapshot_root'}") {
-		print STDERR ("ERROR: Permission denied\n");
-		exit(1);
-	}
-
-	# check for 'du' program
-	if (defined($config_vars{'cmd_du'})) {
-
-		# it was specified in the config file, use that version
-		$cmd_du = $config_vars{'cmd_du'};
-	}
-
-	# check for du args
-	if (defined($config_vars{'du_args'})) {
-
-		# it this was specified in the config file, use that version
-		$du_args = $config_vars{'du_args'};
-	}
-
-	# are we looking in subdirectories or at files?
-	if (defined($ARGV[1])) {
-		$dest_path = $ARGV[1];
-
-		# consolidate multiple slashes
-		$dest_path =~ s/\/+/\//o;
-
-		if (Rsnapshot::Path::is_directory_traversal($dest_path)) {
-			print STDERR "ERROR: Directory traversal is not allowed\n";
-			exit(1);
-		}
-		if (!Rsnapshot::Path::is_valid_local_non_abs_path($dest_path)) {
-			print STDERR "ERROR: Full paths are not allowed\n";
-			exit(1);
-		}
-	}
-
-	my @du_dirs = _du_collect_dirs($dest_path);
-
-	_du_run( $cmd_du, $du_args, \@du_dirs );
-
-	# shouldn't happen
-	exit(1);
-}
-
 
 # intervals (and .sync) that contain $dest_path, newest first
-sub _du_collect_dirs {
-	my ($dest_path) = @_;
-
-	my $root = $config_vars{'snapshot_root'};
-	return () unless -r "$root/";
-
-	my @du_dirs;
-
-	# a .sync directory holds the most recent files, so it comes first
-	push( @du_dirs, "$root/.sync" ) if -d "$root/.sync" && -r "$root/.sync";
-
-	# then the intervals, most recent first
-	for my $interval_ref (@intervals) {
-		push( @du_dirs, _du_interval_dirs( $interval_ref, $dest_path ) );
-	}
-
-	return @du_dirs;
-}
-
 # every readable snapshot directory of one interval for $dest_path
-sub _du_interval_dirs {
-	my ( $interval_ref, $dest_path ) = @_;
-
-	my $interval = $$interval_ref{'interval'};
-	my $max      = $$interval_ref{'number'};
-	my $root     = $config_vars{'snapshot_root'};
-
-	my @dirs;
-	for ( my $i = 0; $i < $max; $i++ ) {
-		my $dir = "$root/$interval.$i/$dest_path";
-		push( @dirs, $dir ) if -r $dir;
-	}
-
-	return @dirs;
-}
-
 # runs du over the collected directories and reports
-sub _du_run {
-	my ( $cmd_du, $du_args, $dirs_ref ) = @_;
-
-	my @du_dirs = @$dirs_ref;
-	my $retval;
-
-		# if we can see any of the intervals, find out how much space they're taking up
-		# most likely we can either see all of them or none at all
-		if (scalar(@du_dirs) > 0) {
-			my @cmd_stack = ($cmd_du, split_long_args_with_quotes('du_args', $du_args), @du_dirs);
-			if (defined($verbose) && ($verbose >= 3)) {
-				print Rsnapshot::Display::wrap_cmd(join(' ', @cmd_stack)), "\n\n";
-			}
-
-			if (0 == $test) {
-				$retval = _run_cmd_stack( \@cmd_stack );
-				if (0 == $retval) {
-
-					# exit showing success
-					exit(0);
-				}
-				else {
-
-					# exit showing error
-					print STDERR "Error while calling $cmd_du.\n";
-					print STDERR "Please make sure this version of du supports the \"$du_args\" flags.\n";
-					print STDERR "GNU du is recommended.\n";
-					exit(1);
-				}
-			}
-			else {
-
-				# test was successful
-				exit(0);
-			}
-		}
-		else {
-			print STDERR ("No files or directories found\n");
-			exit(1);
-		}
-
-	return;
-}
 # accept two args from $ARGV[1] and [2], like "beta.0" "beta.1" etc.
 # stick the full snapshot_root path on the beginning, and call rsnapshot-diff with these args
 # NOTE: since this is a read-only operation, we're not concerned with directory traversals and relative paths
-sub show_rsnapshot_diff {
-	my $cmd_rsnapshot_diff = 'rsnapshot-diff';
-
-	my $retval;
-
-	# this will only hold two entries, no more no less
-	# paths_in holds the incoming arguments
-	# args will be assigned the arguments that rsnapshot-diff will use
-	#
-	my @paths_in = ();
-	my @cmd_args = ();
-
-	# first, make sure we have permission to see the snapshot root
-	if (!-r "$config_vars{'snapshot_root'}") {
-		print STDERR ("ERROR: Permission denied\n");
-		exit(1);
-	}
-
-	# check for rsnapshot-diff program (falling back on $PATH)
-	if (defined($config_vars{'cmd_rsnapshot_diff'})) {
-		$cmd_rsnapshot_diff = $config_vars{'cmd_rsnapshot_diff'};
-	}
-
-	# see if we even got the right number of arguments (none is OK, but 1 isn't. 2 is also OK)
-	if (defined($ARGV[1]) && !defined($ARGV[2])) {
-		print STDERR "Usage: rsnapshot diff [backup level|dir] [backup level|dir]\n";
-		exit(1);
-	}
-
-	if ( defined($ARGV[1]) || defined($ARGV[2]) ) {
-		@cmd_args = _diff_resolve_args();
-	}
-	else {
-		@cmd_args = _diff_default_args();
-	}
-
-	_diff_check_args( \@cmd_args );
-
-	# remove trailing slashes from directories
-	$cmd_args[0] = Rsnapshot::Path::remove_trailing_slash($cmd_args[0]);
-	$cmd_args[1] = Rsnapshot::Path::remove_trailing_slash($cmd_args[1]);
-
-	# increase verbosity (by possibly sticking a verbose flag in as the first argument)
-	#
-	# debug
-	if ($verbose >= 5) {
-		unshift(@cmd_args, '-V');
-
-	}
-	elsif ($verbose >= 4) {
-		unshift(@cmd_args, '-v');
-
-		# verbose
-	}
-	elsif ($verbose >= 3) {
-		unshift(@cmd_args, '-vi');
-	}
-
-	# run rsnapshot-diff
-	if (defined($verbose) && ($verbose >= 3)) {
-		print Rsnapshot::Display::wrap_cmd(("$cmd_rsnapshot_diff " . join(' ', @cmd_args))), "\n\n";
-	}
-	if (0 == $test) {
-		$retval = Rsnapshot::Command::run( $cmd_rsnapshot_diff, [@cmd_args], {} );
-		if (0 == $retval) {
-			exit(0);
-		}
-		else {
-
-			# exit showing error
-			print STDERR "Error while calling $cmd_rsnapshot_diff\n";
-			exit(1);
-		}
-	}
-	else {
-
-		# test was successful
-		exit(0);
-	}
-
-	# shouldn't happen
-	exit(1);
-}
-
 # This subroutine works the way I hoped rsync would under certain conditions.
 # This is no fault of rsync, I just had something slightly different in mind :)
 #
@@ -3938,62 +3564,9 @@ sub show_rsnapshot_diff {
 #
 
 # default comparison: the two most recent levels (or .sync when sync_first is on)
-sub _diff_default_args {
-	my @cmd_args;
-	my $root     = $config_vars{'snapshot_root'};
-	my $interval = $intervals[0]->{'interval'};
-
-	if ( $config_vars{'sync_first'} && -d "$root/.sync/" ) {
-		$cmd_args[0] = "$root/$interval.0" if -d "$root/$interval.0";
-		$cmd_args[1] = "$root/.sync";
-		return @cmd_args;
-	}
-
-	$cmd_args[0] = "$root/$interval.1" if -d "$root/$interval.1";
-	$cmd_args[1] = "$root/$interval.0" if -d "$root/$interval.0";
-
-	return @cmd_args;
-}
-
 # resolves the two paths given on the command line: a path that exists locally
 # is used as is, otherwise it is looked up under snapshot_root
-sub _diff_resolve_args {
-	my @cmd_args;
-	my @paths_in = ( $ARGV[1], $ARGV[2] );
-	my $root     = $config_vars{'snapshot_root'};
-
-	for my $i ( 0 .. 1 ) {
-		my $path = $paths_in[$i];
-
-		# no interval would start with ../
-		if (   Rsnapshot::Path::is_directory_traversal("$path")
-			|| -e "$path"
-			|| Rsnapshot::Path::is_valid_local_abs_path("$path") )
-		{
-			$cmd_args[$i] = $path;
-		}
-		elsif ( -e "$root/$path" ) {
-			$cmd_args[$i] = "$root/$path";
-		}
-	}
-
-	return @cmd_args;
-}
-
 # both arguments must exist and be directories
-sub _diff_check_args {
-	my ($args) = @_;
-
-	my ( $first, $second ) = @$args;
-
-	if ( !defined($first) || !defined($second) || !-d $first || !-d $second ) {
-		print STDERR "ERROR: Arguments must be valid backup levels or directories\n";
-		exit(1);
-	}
-
-	return;
-}
-
 sub sync_if_different {
 	my $src    = shift(@_);
 	my $dest   = shift(@_);
@@ -4487,296 +4060,18 @@ sub safe_rename {
 # prints the config version to stdout
 # exits the program, 0 on success, 1 on failure
 # this feature is "undocumented", for use with scripts, etc
-sub check_config_version {
-	my $version = get_config_version();
-
-	if (!defined($version)) {
-		print "error\n";
-		exit(1);
-	}
-
-	print $version, "\n";
-	exit(0);
-}
-
 # accepts no args
 # scans the config file for the config_version parameter
 # returns the config version, or undef
-sub get_config_version {
-	my $result;
-	my $version;
-
-	# make sure the config file exists and we can read it
-	if (!defined($config_file)) {
-		return (undef);
-	}
-	if (!-r "$config_file") {
-		return (undef);
-	}
-
-	# open the config file
-	$result = open(CONFIG, "$config_file");
-	if (!defined($result)) {
-		return (undef);
-	}
-
-	# scan the config file looking for the config_version parameter
-	# if we find it, exit the loop
-	while (my $line = <CONFIG>) {
-		chomp($line);
-
-		if ($line =~ m/^config_version/o) {
-			if ($line =~ m/^config_version\t+([\d\.\-\w]+)$/o) {
-				$version = $1;
-				last;
-			}
-			else {
-				$version = 'undefined';
-			}
-		}
-	}
-
-	$result = close(CONFIG);
-	if (!defined($result)) {
-		return (undef);
-	}
-
-	if (!defined($version)) {
-		$version = 'unknown';
-	}
-
-	return ($version);
-}
-
 # accepts no args
 # exits the program, 0 on success, 1 on failure
 # attempts to upgrade the rsnapshot.conf file for compatibility with this version
-sub upgrade_config_file {
-	my $result;
-	my @lines;
-	my $config_version;
-
-	# check if rsync_long_args is already enabled
-	my $rsync_long_args_enabled = 0;
-
-	# first, see if the file isn't already up to date
-	$config_version = get_config_version();
-	if (!defined($config_version)) {
-		print STDERR "ERROR: Could not read config file during version check.\n";
-		exit(1);
-	}
-
-	# right now 1.2 is the only valid version
-	if ('1.2' eq $config_version) {
-		print "$config_file file is already up to date.\n";
-		exit(0);
-
-		# config_version is set, but not to anything we know about
-	}
-	elsif ('unknown' eq $config_version) {
-
-		# this is good, it means the config_version was not already set to anything
-		# and is a good candidate for the upgrade
-
-	}
-	else {
-		print STDERR "ERROR: config_version is set to unknown version: $config_version.\n";
-		exit(1);
-	}
-
-	# make sure config file is present and readable
-	if (!defined($config_file)) {
-		print STDERR "ERROR: Config file not defined.\n";
-		exit(1);
-	}
-	if (!-r "$config_file") {
-		print STDERR "ERROR: $config_file not readable.\n";
-		exit(1);
-	}
-
-	# read in original config file
-	$result = open(CONFIG, "$config_file");
-	if (!defined($result)) {
-		print STDERR "ERROR: Could not open $config_file for reading.\n";
-		exit(1);
-	}
-	@lines  = <CONFIG>;
-	$result = close(CONFIG);
-	if (!defined($result)) {
-		print STDERR "ERROR: Could not close $config_file after reading.\n";
-		exit(1);
-	}
-
-	# see if we can find rsync_long_args, either commented out or uncommented
-	foreach my $line (@lines) {
-		if ($line =~ m/^rsync_long_args/o) {
-			$rsync_long_args_enabled = 1;
-		}
-	}
-
-	# back up old config file
-	backup_config_file(\@lines);
-
-	# found rsync_long_args enabled
-	if ($rsync_long_args_enabled) {
-		print "Found \"rsync_long_args\" uncommented. Attempting upgrade...\n";
-		write_upgraded_config_file(\@lines, 0);
-
-	}
-
-	# did not find rsync_long_args enabled
-	else {
-		print "Could not find old \"rsync_long_args\" parameter. Attempting upgrade...\n";
-		write_upgraded_config_file(\@lines, 1);
-	}
-
-	print "\"$config_file\" was successfully upgraded.\n";
-
-	exit(0);
-}
-
 # accepts array_ref of config file lines
 # exits 1 on errors
 # attempts to backup rsnapshot.conf to rsnapshot.conf.backup.(#)
-sub backup_config_file {
-	my $lines_ref = shift(@_);
-
-	my $result;
-	my $backup_config_file;
-	my $backup_exists = 0;
-
-	if (!defined($lines_ref)) {
-		print STDERR "ERROR: backup_config_file() was not passed an argument.\n";
-		exit(1);
-	}
-
-	if (!defined($config_file)) {
-		print STDERR "ERROR: Could not find config file.\n";
-		exit(1);
-	}
-
-	$backup_config_file = "$config_file.backup";
-
-	print "Backing up \"$config_file\".\n";
-
-	# pick a unique name for the backup file
-	if (-e "$backup_config_file") {
-		$backup_exists = 1;
-		for (my $i = 0; $i < 100; $i++) {
-			if (!-e "$backup_config_file.$i") {
-				$backup_config_file = "$backup_config_file.$i";
-				$backup_exists      = 0;
-				last;
-			}
-		}
-
-		# if we couldn't write a backup file, exit with an error
-		if (1 == $backup_exists) {
-			print STDERR "ERROR: Refusing to overwrite $backup_config_file.\n";
-			print STDERR "Please move $backup_config_file out of the way and try again.\n";
-			print STDERR "$config_file has NOT been upgraded!\n";
-			exit(1);
-		}
-	}
-
-	$result = open(OUTFILE, "> $backup_config_file");
-	if (!defined($result) or ($result != 1)) {
-		print STDERR "Error opening $backup_config_file for writing.\n";
-		print STDERR "$config_file has NOT been upgraded!\n";
-		exit(1);
-	}
-	foreach my $line (@$lines_ref) {
-		print OUTFILE $line;
-	}
-	$result = close(OUTFILE);
-	if (!defined($result) or (1 != $result)) {
-		print STDERR "could not cleanly close $backup_config_file.\n";
-		print STDERR "$config_file has NOT been upgraded!\n";
-		exit(1);
-	}
-
-	print "Config file was backed up to \"$backup_config_file\".\n";
-}
-
 # accepts no args
 # exits 1 on errors
 # attempts to write an upgraded config file to rsnapshot.conf
-sub write_upgraded_config_file {
-	my $lines_ref           = shift(@_);
-	my $add_rsync_long_args = shift(@_);
-
-	my $result;
-
-	my $upgrade_notice = '';
-
-	$upgrade_notice .=
-	  "#-----------------------------------------------------------------------------\n";
-	$upgrade_notice .= "# UPGRADE NOTICE:\n";
-	$upgrade_notice .= "#\n";
-	$upgrade_notice .= "# This file was upgraded automatically by rsnapshot.\n";
-	$upgrade_notice .= "#\n";
-	$upgrade_notice .= "# The \"config_version\" parameter was added, since it is now required.\n";
-	$upgrade_notice .= "#\n";
-	$upgrade_notice .= "# The default value for \"rsync_long_args\" has changed in this release.\n";
-	$upgrade_notice .= "# By explicitly setting it to the old default values, rsnapshot will still\n";
-	$upgrade_notice .= "# behave like it did in previous versions.\n";
-	$upgrade_notice .= "#\n";
-
-	if (defined($add_rsync_long_args) && (1 == $add_rsync_long_args)) {
-		$upgrade_notice .= "# In this file, \"rsync_long_args\" was not enabled before the upgrade,\n";
-		$upgrade_notice .= "# so it has been set to the old default value.\n";
-	}
-	else {
-		$upgrade_notice .= "# In this file, \"rsync_long_args\" was already enabled before the upgrade,\n";
-		$upgrade_notice .= "# so it was not changed.\n";
-	}
-
-	$upgrade_notice .= "#\n";
-	$upgrade_notice .= "# New features and improvements have been added to rsnapshot that can\n";
-	$upgrade_notice .= "# only be fully utilized by making some additional changes to\n";
-	$upgrade_notice .=
-	  "# \"rsync_long_args\" and your \"backup\" points. If you would like to get the\n";
-	$upgrade_notice .= "# most out of rsnapshot, please read the INSTALL file that came with this\n";
-	$upgrade_notice .= "# program for more information.\n";
-	$upgrade_notice .=
-	  "#-----------------------------------------------------------------------------\n";
-
-	if (!defined($config_file)) {
-		print STDERR "ERROR: Config file not found.\n";
-		exit(1);
-	}
-	if (!-w "$config_file") {
-		print STDERR "ERROR: \"$config_file\" is not writable.\n";
-		exit(1);
-	}
-
-	$result = open(CONFIG, "> $config_file");
-	if (!defined($result)) {
-		print "ERROR: Could not open \"$config_file\" for writing.\n";
-		exit(1);
-	}
-
-	print CONFIG $upgrade_notice;
-	print CONFIG "\n";
-	print CONFIG "config_version\t1.2\n";
-	print CONFIG "\n";
-
-	if (defined($add_rsync_long_args) && (1 == $add_rsync_long_args)) {
-		print CONFIG "rsync_long_args\t--delete --numeric-ids\n";
-		print CONFIG "\n";
-	}
-
-	foreach my $line (@$lines_ref) {
-		print CONFIG "$line";
-	}
-
-	$result = close(CONFIG);
-	if (!defined($result)) {
-		print STDERR "ERROR: Could not close \"$config_file\" after writing\n.";
-		exit(1);
-	}
-}
-
 # accepts uid, gid, filepath
 # uses lchown() to change ownership of the file
 # without following symlinks

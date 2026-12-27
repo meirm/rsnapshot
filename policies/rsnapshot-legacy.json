@@ -1,0 +1,33 @@
+{
+  "name": "rsnapshot-legacy",
+  "version": 1,
+  "description": "Transitional policy for modules moved out of rsnapshot-program.pl that still contain legacy-shaped functions (longer subs, higher complexity). The construct bans and Agentic::Strict are enforced exactly as in the strict profile; only the size limits are looser until the module is tidied. Files move from here to policies/rsnapshot-lib.json.",
+  "rules": {
+    "string_eval": 1,
+    "symbolic_ref": 1,
+    "backtick": 1,
+    "shell_pipe_open": 1,
+    "two_arg_open": 1,
+    "system_exec": 1,
+    "goto": 1,
+    "tie": 1,
+    "dynamic_require": 1,
+    "format": 1,
+    "no_strict": 1,
+    "require_use": [
+      "Agentic::Strict"
+    ],
+    "max_sub_lines": 90,
+    "max_complexity": 15,
+    "max_nesting": 4,
+    "max_file_lines": 400,
+    "forbid_modules": [
+      "LWP",
+      "HTTP::Tiny",
+      "Net::*",
+      "DBI"
+    ],
+    "exclude_paths": [],
+    "layers": []
+  }
+}

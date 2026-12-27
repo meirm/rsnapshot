@@ -16,12 +16,12 @@ echo "== policy: scripts (rsnapshot.json)"
 perl -Ilib dev/agentic-perl-lint --policy policies/rsnapshot.json --root . \
 	rsnapshot-program.pl rsnapshot-diff.pl
 
-echo "== policy: library modules (rsnapshot-lib.json)"
-if [ -d lib/Rsnapshot ] && [ -n "$(ls lib/Rsnapshot 2>/dev/null)" ]; then
-	perl -Ilib dev/agentic-perl-lint --policy policies/rsnapshot-lib.json --root . lib
-else
-	echo "no lib/Rsnapshot modules yet"
-fi
+echo "== policy: library modules (rsnapshot-lib.json, strict)"
+perl -Ilib dev/agentic-perl-lint --policy policies/rsnapshot-lib.json --root . lib
+
+echo "== policy: moved legacy modules (rsnapshot-legacy.json)"
+perl -Ilib dev/agentic-perl-lint --policy policies/rsnapshot-legacy.json --root . \
+	lib/Rsnapshot/Config/Upgrade.pm lib/Rsnapshot/Diff.pm lib/Rsnapshot/Lock.pm
 
 echo "== structure (no nested sub definitions)"
 perl -Ilib dev/check-structure rsnapshot-program.pl rsnapshot-diff.pl
