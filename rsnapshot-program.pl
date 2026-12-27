@@ -634,163 +634,123 @@ sub _cmd_line_check_extra_args {
 # returns no value
 # this subroutine parses the config file (rsnapshot.conf)
 #
+# the LVM directives a "backup vg/lv/..." point needs before it can work
+my @BACKUP_LVM_REQUIRED = qw(
+	linux_lvm_cmd_lvcreate
+	linux_lvm_cmd_lvremove
+	linux_lvm_cmd_mount
+	linux_lvm_cmd_umount
+	linux_lvm_snapshotsize
+	linux_lvm_snapshotname
+	linux_lvm_vgpath
+	linux_lvm_mountpath
+);
+
+# is this source usable given what the config declares?
+sub _backup_source_ok {
+	my ( $src, $line, $file_line_num ) = @_;
+
+	return 1 if Rsnapshot::Path::is_real_local_abs_path($src);
+	return 1 if Rsnapshot::Path::is_anon_rsync_path($src);
+	return 1 if Rsnapshot::Path::is_cwrsync_path($src);
+
+	if ( Rsnapshot::Path::is_ssh_path($src) ) {
+		if ( !defined( $config_vars{'cmd_ssh'} ) ) {
+			config_err( $file_line_num, "$line - Cannot handle $src, cmd_ssh not defined in $config_file" );
+			return 0;
+		}
+		return 1;
+	}
+
+	if ( Rsnapshot::Path::is_linux_lvm_path($src) ) {
+		for my $directive (@BACKUP_LVM_REQUIRED) {
+			next if defined $config_vars{$directive};
+			config_err( $file_line_num, "$line - Cannot handle $src, $directive not defined in $config_file" );
+			return 0;
+		}
+		return 1;
+	}
+
+	config_err( $file_line_num, "$line - Source directory \"$src\" doesn't exist" );
+	return 0;
+}
+
 sub _cfg_directive_backup {
 	my ($var, $value, $value2, $value3, $line, $file_line_num) = @_;
 	my $line_syntax_ok = 0;
 
-		my $src      = $value;     # source directory
-		my $dest     = $value2;    # dest directory
-		my $opt_str  = $value3;    # option string from this backup point
-		my $opts_ref = undef;      # array_ref to hold parsed opts
+	my $src      = $value;     # source directory
+	my $dest     = $value2;    # dest directory
+	my $opt_str  = $value3;    # option string from this backup point
 
-		if (!defined($config_vars{'snapshot_root'})) {
-			config_err($file_line_num, "$line - snapshot_root needs to be defined before backup points");
+	if ( !defined( $config_vars{'snapshot_root'} ) ) {
+		config_err( $file_line_num, "$line - snapshot_root needs to be defined before backup points" );
 		return $line_syntax_ok;
+	}
+
+	if ( !defined($src) ) {
+		config_err( $file_line_num, "$line - no source path specified for backup point" );
+		return $line_syntax_ok;
+	}
+
+	if ( !defined($dest) || $dest eq "" ) {
+		config_err( $file_line_num, "$line - no destination path specified for backup point" );
+		return $line_syntax_ok;
+	}
+
+	if ( Rsnapshot::Path::is_directory_traversal($src) ) {
+		config_err( $file_line_num, "$line - Directory traversal attempted in $src" );
+		return $line_syntax_ok;
+	}
+
+	if ( Rsnapshot::Path::is_directory_traversal($dest) ) {
+		config_err( $file_line_num, "$line - Directory traversal attempted in $dest" );
+		return $line_syntax_ok;
+	}
+
+	return $line_syntax_ok unless _backup_source_ok( $src, $line, $file_line_num );
+
+	if ( !Rsnapshot::Path::is_valid_local_non_abs_path($dest) ) {
+		config_err( $file_line_num, "$line - Backup destination $dest must be a local, relative path" );
+		return $line_syntax_ok;
+	}
+
+	my $opts_ref;
+	if ( defined($opt_str) && $opt_str ) {
+		$opts_ref = parse_backup_opts($opt_str);
+		if ( !defined($opts_ref) ) {
+			config_err( $file_line_num,
+				"$line - Syntax error on line $file_line_num in extra opts: $opt_str" );
+			return $line_syntax_ok;
 		}
+	}
 
-		if (!defined($src)) {
-			config_err($file_line_num, "$line - no source path specified for backup point");
-		return $line_syntax_ok;
-		}
-
-		if (!defined($dest) || $dest eq "") {
-			config_err($file_line_num, "$line - no destination path specified for backup point");
-		return $line_syntax_ok;
-		}
-
-		# make sure we aren't traversing directories
-		if (Rsnapshot::Path::is_directory_traversal($src)) {
-			config_err($file_line_num, "$line - Directory traversal attempted in $src");
-		return $line_syntax_ok;
-		}
-		if (Rsnapshot::Path::is_directory_traversal($dest)) {
-			config_err($file_line_num, "$line - Directory traversal attempted in $dest");
-		return $line_syntax_ok;
-		}
-
-		# validate source path
-		#
-		# local absolute?
-		if (Rsnapshot::Path::is_real_local_abs_path($src)) {
-		$line_syntax_ok = 1;
-
-			# syntactically valid remote ssh?
-		}
-		elsif (Rsnapshot::Path::is_ssh_path($src)) {
-
-			# if it's an ssh path, make sure we have ssh
-			if (!defined($config_vars{'cmd_ssh'})) {
-				config_err($file_line_num, "$line - Cannot handle $src, cmd_ssh not defined in $config_file");
-		return $line_syntax_ok;
-			}
-		$line_syntax_ok = 1;
-
-			# if it's anonymous rsync, we're ok
-		}
-		elsif (Rsnapshot::Path::is_anon_rsync_path($src)) {
-		$line_syntax_ok = 1;
-
-			# check for cwrsync
-		}
-		elsif (Rsnapshot::Path::is_cwrsync_path($src)) {
-		$line_syntax_ok = 1;
-
-			# check for lvm
-		}
-		elsif (Rsnapshot::Path::is_linux_lvm_path($src)) {
-
-			# if it's an lvm path, make sure we have lvm commands and arguments
-			if (!defined($config_vars{'linux_lvm_cmd_lvcreate'})) {
-				config_err($file_line_num,
-					"$line - Cannot handle $src, linux_lvm_cmd_lvcreate not defined in $config_file");
-		return $line_syntax_ok;
-			}
-			if (!defined($config_vars{'linux_lvm_cmd_lvremove'})) {
-				config_err($file_line_num,
-					"$line - Cannot handle $src, linux_lvm_cmd_lvremove not defined in $config_file");
-		return $line_syntax_ok;
-			}
-			if (!defined($config_vars{'linux_lvm_cmd_mount'})) {
-				config_err($file_line_num,
-					"$line - Cannot handle $src, linux_lvm_cmd_mount not defined in $config_file");
-		return $line_syntax_ok;
-			}
-			if (!defined($config_vars{'linux_lvm_cmd_umount'})) {
-				config_err($file_line_num,
-					"$line - Cannot handle $src, linux_lvm_cmd_umount not defined in $config_file");
-		return $line_syntax_ok;
-			}
-			if (!defined($config_vars{'linux_lvm_snapshotsize'})) {
-				config_err($file_line_num,
-					"$line - Cannot handle $src, linux_lvm_snapshotsize not defined in $config_file");
-		return $line_syntax_ok;
-			}
-			if (!defined($config_vars{'linux_lvm_snapshotname'})) {
-				config_err($file_line_num,
-					"$line - Cannot handle $src, linux_lvm_snapshotname not defined in $config_file");
-		return $line_syntax_ok;
-			}
-			if (!defined($config_vars{'linux_lvm_vgpath'})) {
-				config_err($file_line_num,
-					"$line - Cannot handle $src, linux_lvm_vgpath not defined in $config_file");
-		return $line_syntax_ok;
-			}
-			if (!defined($config_vars{'linux_lvm_mountpath'})) {
-				config_err($file_line_num,
-					"$line - Cannot handle $src, linux_lvm_mountpath not defined in $config_file");
-		return $line_syntax_ok;
-			}
-		$line_syntax_ok = 1;
-
-		}
-
-		# fear the unknown
-		else {
-			config_err($file_line_num, "$line - Source directory \"$src\" doesn't exist");
-		return $line_syntax_ok;
-		}
-
-		# validate destination path
-		#
-		# make sure we have a local NON absolute path for dest
-		if (!Rsnapshot::Path::is_valid_local_non_abs_path($dest)) {
-			config_err($file_line_num, "$line - Backup destination $dest must be a local, relative path");
-		return $line_syntax_ok;
-		}
-
-		# if we have special options specified for this backup point, remember them
-		if (defined($opt_str) && $opt_str) {
-			$opts_ref = parse_backup_opts($opt_str);
-			if (!defined($opts_ref)) {
-				config_err($file_line_num, "$line - Syntax error on line $file_line_num in extra opts: $opt_str");
-		return $line_syntax_ok;
-			}
-		}
-
-		# remember src/dest
-		my %hash;
-		$hash{'src'}  = $src;
-		$hash{'dest'} = Rsnapshot::Path::normalize_dest_file_path_part($dest);
-		if (defined($opts_ref)) {
-			$hash{'opts'} = $opts_ref;
-		}
-
-		# If this backup point contains the snapshot root, add an exclude to avoid
-		# backing up the snapshot root recursively.  The exclude is anchored (by virtue
-		# of the leading slash of $config_vars{'snapshot_root'}) and applies to absolute
-		# paths (the "/" modifier), so it should match the snapshot root and nothing else
-		# regardless of --relative.
-		#
-		# This should work in any version of rsync since 2.6.4 except for 2.6.7, due to a bug:
-		# http://lists.samba.org/archive/rsync/2006-March/014953.html
-		if ((Rsnapshot::Path::is_real_local_abs_path("$src")) && ($config_vars{'snapshot_root'} =~ m/^$src/)) {
-			$hash{'opts'}{'extra_rsync_long_args'} .= sprintf(' --filter=-/_%s', $config_vars{'snapshot_root'});
-		}
-
-		push(@backup_points, \%hash);
-		return $line_syntax_ok;
+	$line_syntax_ok = 1;
+	push( @backup_points, _backup_point_record( $src, $dest, $opts_ref ) );
 
 	return $line_syntax_ok;
+}
+
+# builds the record kept for one backup point, including the exclude that
+# stops rsnapshot from backing up its own snapshot_root
+sub _backup_point_record {
+	my ( $src, $dest, $opts_ref ) = @_;
+
+	my %hash = (
+		src  => $src,
+		dest => Rsnapshot::Path::normalize_dest_file_path_part($dest),
+	);
+
+	$hash{'opts'} = $opts_ref if defined $opts_ref;
+
+	# If this backup point contains the snapshot root, exclude the snapshot
+	# root from it (anchored by the leading slash of snapshot_root, "/" modifier
+	# so it only matches the snapshot root, regardless of --relative).
+	if ( Rsnapshot::Path::is_real_local_abs_path("$src") && ( $config_vars{'snapshot_root'} =~ m/^$src/ ) ) {
+		$hash{'opts'}{'extra_rsync_long_args'} .= sprintf( ' --filter=-/_%s', $config_vars{'snapshot_root'} );
+	}
+
+	return \%hash;
 }
 
 sub _cfg_directive_backup_exec {
@@ -4122,165 +4082,209 @@ sub exec_backup_script {
 	# the same path if it's NOT a directory when we try to delete it.
 	$tmpdir = "$config_vars{'snapshot_root'}/tmp";
 
-	# remove the tmp directory if it's still there for some reason
-	# (this shouldn't happen unless the program was killed prematurely, etc)
-	if (-e "$tmpdir") {
-		display_rm_rf("$tmpdir/");
-
-		if (0 == $test) {
-			$result = rm_rf("$tmpdir/");
-			if (0 == $result) {
-				bail("Could not rm_rf(\"$tmpdir/\");");
-			}
-		}
-	}
-
-	# create the tmp directory
-	print_cmd("mkdir -m 0755 -p $tmpdir/");
-
-	if (0 == $test) {
-		eval {
-			# don't ever pass a trailing slash to mkpath
-			mkpath("$tmpdir", 0, 0755);
-		};
-		if ($@) {
-			bail("Unable to create \"$tmpdir/\",\nPlease make sure you have the right permissions.");
-		}
-	}
+	_script_prepare_tmpdir($tmpdir);
 
 	# no more calls to mkpath here. the tmp dir needs a trailing slash
 	$tmpdir .= '/';
 
-	# change to the tmp directory
-	print_cmd("cd $tmpdir");
+	_script_run( $bp_ref, $tmpdir, $cwd );
 
-	if (0 == $test) {
-		$result = chdir("$tmpdir");
-		if (0 == $result) {
-			bail("Could not change directory to \"$tmpdir\"");
+	_script_link_dest_pullback( $interval, $bp_ref );
+
+	_script_sync_and_cleanup( $interval, $bp_ref, $tmpdir );
+
+	return;
+}
+
+
+# creates the temporary working directory a backup_script runs in
+sub _script_prepare_tmpdir {
+	my ($tmpdir) = @_;
+
+	my $result = undef;
+
+		# remove the tmp directory if it's still there for some reason
+		# (this shouldn't happen unless the program was killed prematurely, etc)
+		if (-e "$tmpdir") {
+			display_rm_rf("$tmpdir/");
+
+			if (0 == $test) {
+				$result = rm_rf("$tmpdir/");
+				if (0 == $result) {
+					bail("Could not rm_rf(\"$tmpdir/\");");
+				}
+			}
 		}
-	}
 
-	# run the backup script
-	#
-	# the assumption here is that the backup script is written in such a way
-	# that it creates files in its current working directory.
-	#
-	# the backup script should return 0 on success, anything else is
-	# considered a failure.
-	#
-	print_cmd($$bp_ref{'script'});
+		# create the tmp directory
+		print_cmd("mkdir -m 0755 -p $tmpdir/");
 
-	if (0 == $test) {
-		$result = Rsnapshot::Command::shell( $$bp_ref{'script'} );
-		if ($result != 0) {
-
-			# bitmask return value
-			my $retval = get_retval($result);
-
-			print_err("backup_script $$bp_ref{'script'} returned $retval", 2);
-			syslog_err("backup_script $$bp_ref{'script'} returned $retval");
-
-			# if the backup script failed, roll back to the last good data
-			push(@rollback_points, $$bp_ref{'dest'});
+		if (0 == $test) {
+			eval {
+				# don't ever pass a trailing slash to mkpath
+				mkpath("$tmpdir", 0, 0755);
+			};
+			if ($@) {
+				bail("Unable to create \"$tmpdir/\",\nPlease make sure you have the right permissions.");
+			}
 		}
-	}
 
-	# change back to the previous directory
-	# (/ is a special case)
-	if ('/' eq $cwd) {
-		print_cmd("cd $cwd");
-	}
-	else {
-		print_cmd("cd $cwd/");
-	}
+	return;
+}
 
-	if (0 == $test) {
-		chdir($cwd);
-	}
+# changes into the temp directory, runs the backup script and changes back
+sub _script_run {
+	my ( $bp_ref, $tmpdir, $cwd ) = @_;
 
-	# if we're using link_dest, pull back the previous files (as links) that were moved up if any.
-	# this is because in this situation, .0 will always be empty, so we'll pull select things
-	# from .1 back to .0 if possible. these will be used as a baseline for diff comparisons by
-	# sync_if_different() down below.
-	if (1 == $link_dest) {
-		my $lastdir;
-		my $curdir;
+	my $result = undef;
 
-		if ($interval eq 'sync') {
-			$lastdir = "$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".0/$$bp_ref{'dest'}";
-			$curdir  = "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}";
+		# change to the tmp directory
+		print_cmd("cd $tmpdir");
+
+		if (0 == $test) {
+			$result = chdir("$tmpdir");
+			if (0 == $result) {
+				bail("Could not change directory to \"$tmpdir\"");
+			}
+		}
+
+		# run the backup script
+		#
+		# the assumption here is that the backup script is written in such a way
+		# that it creates files in its current working directory.
+		#
+		# the backup script should return 0 on success, anything else is
+		# considered a failure.
+		#
+		print_cmd($$bp_ref{'script'});
+
+		if (0 == $test) {
+			$result = Rsnapshot::Command::shell( $$bp_ref{'script'} );
+			if ($result != 0) {
+
+				# bitmask return value
+				my $retval = get_retval($result);
+
+				print_err("backup_script $$bp_ref{'script'} returned $retval", 2);
+				syslog_err("backup_script $$bp_ref{'script'} returned $retval");
+
+				# if the backup script failed, roll back to the last good data
+				push(@rollback_points, $$bp_ref{'dest'});
+			}
+		}
+
+		# change back to the previous directory
+		# (/ is a special case)
+		if ('/' eq $cwd) {
+			print_cmd("cd $cwd");
 		}
 		else {
-			$lastdir = "$config_vars{'snapshot_root'}/$interval.1/$$bp_ref{'dest'}";
-			$curdir  = "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}";
+			print_cmd("cd $cwd/");
 		}
 
-		# make sure we have a slash at the end
-		if ($lastdir !~ m/\/$/) {
-			$lastdir .= '/';
-		}
-		if ($curdir !~ m/\/$/) {
-			$curdir .= '/';
+		if (0 == $test) {
+			chdir($cwd);
 		}
 
-		# if we even have files from last time
-		if (-e "$lastdir") {
+	return;
+}
 
-			# and we're not somehow clobbering an existing directory (shouldn't happen)
-			if (!-e "$curdir") {
+# link_dest: pull the previous files up as links so the new snapshot has a baseline
+sub _script_link_dest_pullback {
+	my ( $interval, $bp_ref ) = @_;
 
-				# call generic cp_al() subroutine
-				display_cp_al("$lastdir", "$curdir");
-				if (0 == $test) {
-					$result = cp_al("$lastdir", "$curdir");
-					if (!$result) {
-						print_err("Warning! cp_al(\"$lastdir\", \"$curdir/\")", 2);
+	my $result = undef;
+
+		# if we're using link_dest, pull back the previous files (as links) that were moved up if any.
+		# this is because in this situation, .0 will always be empty, so we'll pull select things
+		# from .1 back to .0 if possible. these will be used as a baseline for diff comparisons by
+		# sync_if_different() down below.
+		if (1 == $link_dest) {
+			my $lastdir;
+			my $curdir;
+
+			if ($interval eq 'sync') {
+				$lastdir = "$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".0/$$bp_ref{'dest'}";
+				$curdir  = "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}";
+			}
+			else {
+				$lastdir = "$config_vars{'snapshot_root'}/$interval.1/$$bp_ref{'dest'}";
+				$curdir  = "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}";
+			}
+
+			# make sure we have a slash at the end
+			if ($lastdir !~ m/\/$/) {
+				$lastdir .= '/';
+			}
+			if ($curdir !~ m/\/$/) {
+				$curdir .= '/';
+			}
+
+			# if we even have files from last time
+			if (-e "$lastdir") {
+
+				# and we're not somehow clobbering an existing directory (shouldn't happen)
+				if (!-e "$curdir") {
+
+					# call generic cp_al() subroutine
+					display_cp_al("$lastdir", "$curdir");
+					if (0 == $test) {
+						$result = cp_al("$lastdir", "$curdir");
+						if (!$result) {
+							print_err("Warning! cp_al(\"$lastdir\", \"$curdir/\")", 2);
+						}
 					}
 				}
 			}
 		}
-	}
 
-	# sync the output of the backup script into this snapshot interval
-	# this is using a native function since rsync doesn't quite do what we want
-	#
-	# rsync doesn't work here because it sees that the timestamps are different, and
-	# insists on changing things even if the files are bit for bit identical on content.
-	#
-	# check to see where we're syncing to
-	my $target_dir;
-	if ($interval eq 'sync') {
-		$target_dir = "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}";
-	}
-	else {
-		$target_dir = "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}";
-	}
-
-	print_cmd("sync_if_different(\"$tmpdir\", \"$target_dir\")");
-
-	if (0 == $test) {
-		$result = sync_if_different("$tmpdir", "$target_dir");
-		if (!defined($result)) {
-			print_err("Warning! sync_if_different(\"$tmpdir\", \"$$bp_ref{'dest'}\") returned undef", 2);
-		}
-	}
-
-	# remove the tmp directory
-	if (-e "$tmpdir") {
-		display_rm_rf("$tmpdir");
-
-		if (0 == $test) {
-			$result = rm_rf("$tmpdir");
-			if (0 == $result) {
-				bail("Could not rm_rf(\"$tmpdir\");");
-			}
-		}
-	}
+	return;
 }
 
-# accepts and runs an arbitrary command string
-# returns the exit value of the command
+# syncs the script output into the snapshot interval and removes the tmp dir
+sub _script_sync_and_cleanup {
+	my ( $interval, $bp_ref, $tmpdir ) = @_;
+
+	my $result = undef;
+
+		# sync the output of the backup script into this snapshot interval
+		# this is using a native function since rsync doesn't quite do what we want
+		#
+		# rsync doesn't work here because it sees that the timestamps are different, and
+		# insists on changing things even if the files are bit for bit identical on content.
+		#
+		# check to see where we're syncing to
+		my $target_dir;
+		if ($interval eq 'sync') {
+			$target_dir = "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}";
+		}
+		else {
+			$target_dir = "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}";
+		}
+
+		print_cmd("sync_if_different(\"$tmpdir\", \"$target_dir\")");
+
+		if (0 == $test) {
+			$result = sync_if_different("$tmpdir", "$target_dir");
+			if (!defined($result)) {
+				print_err("Warning! sync_if_different(\"$tmpdir\", \"$$bp_ref{'dest'}\") returned undef", 2);
+			}
+		}
+
+		# remove the tmp directory
+		if (-e "$tmpdir") {
+			display_rm_rf("$tmpdir");
+
+			if (0 == $test) {
+				$result = rm_rf("$tmpdir");
+				if (0 == $result) {
+					bail("Could not rm_rf(\"$tmpdir\");");
+				}
+			}
+		}
+
+	return;
+}
 sub exec_cmd {
 	my $cmd = shift(@_);
 
