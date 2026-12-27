@@ -41,6 +41,7 @@ use lib "$FindBin::RealBin/lib";         # Rsnapshot::* modules, Agentic::* guar
 use Rsnapshot::Command;                  # the only place that spawns processes
 use Rsnapshot::Value;                    # pure config value predicates
 use Rsnapshot::Path;                     # pure path helpers and predicates
+use Rsnapshot::Config::Commands;         # the cmd_* directives as a table
 
 use DirHandle;                 # DirHandle()
 use Cwd;                       # cwd()
@@ -728,190 +729,18 @@ sub parse_config_file {
 			}
 		}
 
-		# CHECK FOR RSYNC (required)
-		if ($var eq 'cmd_rsync') {
-			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
-				$config_vars{'cmd_rsync'} = $value;
+		# COMMAND DIRECTIVES: cmd_*, linux_lvm_cmd_* (table in Rsnapshot::Config::Commands)
+		if ( defined Rsnapshot::Config::Commands::directive_kind($var) ) {
+			my $parsed = Rsnapshot::Config::Commands::parse( $var, $value, $line );
+
+			if ( $parsed->{ok} ) {
+				$config_vars{$var} = $parsed->{value};
 				$line_syntax_ok = 1;
 				next;
 			}
-			else {
-				config_err($file_line_num, "$line - $value is not executable");
-				next;
-			}
-		}
 
-		# CHECK FOR SSH (optional)
-		if ($var eq 'cmd_ssh') {
-			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
-				$config_vars{'cmd_ssh'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - $value is not executable");
-				next;
-			}
-		}
-
-		# CHECK FOR GNU cp (optional)
-		if ($var eq 'cmd_cp') {
-			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
-				$config_vars{'cmd_cp'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - $value is not executable");
-				next;
-			}
-		}
-
-		# CHECK FOR rm (optional)
-		if ($var eq 'cmd_rm') {
-			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
-				$config_vars{'cmd_rm'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - $value is not executable");
-				next;
-			}
-		}
-
-		# CHECK FOR LOGGER (syslog program) (optional)
-		if ($var eq 'cmd_logger') {
-			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
-				$config_vars{'cmd_logger'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - $value is not executable");
-				next;
-			}
-		}
-
-		# CHECK FOR du (optional)
-		if ($var eq 'cmd_du') {
-			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
-				$config_vars{'cmd_du'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - $value is not executable");
-				next;
-			}
-		}
-
-		# CHECK FOR lvcreate (optional)
-		if ($var eq 'linux_lvm_cmd_lvcreate') {
-			if (Rsnapshot::Path::is_valid_script($value)) {
-				$config_vars{'linux_lvm_cmd_lvcreate'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - $value is not a valid executable");
-				next;
-			}
-		}
-
-		# CHECK FOR lvremove (optional)
-		if ($var eq 'linux_lvm_cmd_lvremove') {
-			if (Rsnapshot::Path::is_valid_script($value)) {
-				$config_vars{'linux_lvm_cmd_lvremove'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - $value is not a valid executable");
-				next;
-			}
-		}
-
-		# CHECK FOR mount (optional)
-		if ($var eq 'linux_lvm_cmd_mount') {
-			if (Rsnapshot::Path::is_valid_script($value)) {
-				$config_vars{'linux_lvm_cmd_mount'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - $value is not a valid executable");
-				next;
-			}
-		}
-
-		# CHECK FOR umount (optional)
-		if ($var eq 'linux_lvm_cmd_umount') {
-			if (Rsnapshot::Path::is_valid_script($value)) {
-				$config_vars{'linux_lvm_cmd_umount'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - $value is not a valid executable");
-				next;
-			}
-		}
-
-		# CHECK FOR cmd_preexec (optional)
-		if ($var eq 'cmd_preexec') {
-			my $script;    # script file (no args)
-
-			# make sure script exists and is executable
-			if (!Rsnapshot::Path::is_valid_script($value, \$script)) {
-				config_err($file_line_num,
-					"$line - \"$script\" is not executable or can't be found."
-					  . ($script !~ m{^/} ? " Please use an absolute path." : ""));
-				next;
-			}
-
-			$config_vars{$var} = $value;
-
-			$line_syntax_ok = 1;
+			config_err( $file_line_num, $parsed->{error} );
 			next;
-		}
-
-		# CHECK FOR cmd_postexec (optional)
-		if ($var eq 'cmd_postexec') {
-			my $script;    # script file (no args)
-
-			# make sure script exists and is executable
-			if (!Rsnapshot::Path::is_valid_script($value, \$script)) {
-				config_err($file_line_num,
-					"$line - \"$script\" is not executable or can't be found."
-					  . ($script !~ m{^/} ? " Please use an absolute path." : ""));
-				next;
-			}
-
-			$config_vars{$var} = $value;
-
-			$line_syntax_ok = 1;
-			next;
-		}
-
-		# CHECK FOR rsnapshot-diff (optional)
-		if ($var eq 'cmd_rsnapshot_diff') {
-			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
-				$config_vars{'cmd_rsnapshot_diff'} = $value;
-				$line_syntax_ok = 1;
-				next;
-			}
-			else {
-				config_err($file_line_num, "$line - $value is not executable");
-				next;
-			}
 		}
 
 		# INTERVALS

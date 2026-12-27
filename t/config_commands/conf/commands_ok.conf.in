@@ -1,0 +1,7 @@
+config_version	1.2
+snapshot_root	@SNAP@
+cmd_rsync		@RSYNC@
+cmd_cp			@CP@
+cmd_rm			/bin/rm
+interval		hourly	4
+backup			@TEMP@/a/	localhost/

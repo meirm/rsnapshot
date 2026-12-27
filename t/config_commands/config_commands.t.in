@@ -1,0 +1,37 @@
+#!@PERL@
+
+use strict;
+use warnings;
+use Test::More tests => 9;
+use SysWrap;
+
+# The cmd_* / linux_lvm_cmd_* directives are parsed from one table
+# (Rsnapshot::Config::Commands). These cases pin the behaviour of that table:
+# a valid program is accepted, a missing one is rejected, a script may carry
+# arguments, and the error text still points at the offending line.
+
+ok( 0 == rsnapshot("-c @TEST@/config_commands/conf/commands_ok.conf configtest"),
+	'valid cmd_* directives are accepted' );
+
+ok( 0 != rsnapshot("-c @TEST@/config_commands/conf/commands_bad_cp.conf configtest"),
+	'a cmd_cp that is not executable is rejected' );
+
+my $out = rsnapshot_output("-c @TEST@/config_commands/conf/commands_bad_cp.conf configtest 2>&1");
+like( $out, qr/commands_bad_cp\.conf on line \d+/,
+	'the error names the config file and line' );
+like( $out, qr/is not executable/, 'the error says the program is not executable' );
+
+ok( 0 != rsnapshot("-c @TEST@/config_commands/conf/commands_relative.conf configtest"),
+	'a relative program path is rejected' );
+$out = rsnapshot_output("-c @TEST@/config_commands/conf/commands_relative.conf configtest 2>&1");
+like( $out, qr/Please use an absolute path/,
+	'a preexec script without an absolute path carries the hint' );
+
+ok( 0 == rsnapshot("-c @TEST@/config_commands/conf/commands_lvm.conf configtest"),
+	'linux_lvm_cmd_* directives are accepted as scripts' );
+
+ok( 0 != rsnapshot("-c @TEST@/config_commands/conf/commands_lvm_bad.conf configtest"),
+	'a linux_lvm_cmd_* that is not a script is rejected' );
+
+ok( 0 == rsnapshot("-c @TEST@/config_commands/conf/commands_preexec_args.conf configtest"),
+	'cmd_preexec may carry arguments' );
