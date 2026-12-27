@@ -39,6 +39,8 @@ use warnings;
 use FindBin ();                          # locate lib/ next to this script
 use lib "$FindBin::RealBin/lib";         # Rsnapshot::* modules, Agentic::* guard rails
 use Rsnapshot::Command;                  # the only place that spawns processes
+use Rsnapshot::Value;                    # pure config value predicates
+use Rsnapshot::Path;                     # pure path helpers and predicates
 
 use DirHandle;                 # DirHandle()
 use Cwd;                       # cwd()
@@ -554,10 +556,10 @@ sub parse_config_file {
 		my $line_syntax_ok = 0;
 
 		# ignore comments
-		if (is_comment($line)) { next; }
+		if (Rsnapshot::Value::is_comment($line)) { next; }
 
 		# ignore blank lines
-		if (is_blank($line)) { next; }
+		if (Rsnapshot::Value::is_blank($line)) { next; }
 
 		# if the next line begins with space or tab and also has a non-space character, then it belongs to this line as a continuation.
 		while (defined($configs[$file_line_num]) && $configs[$file_line_num] =~ /^[\t ]+\S/) {
@@ -599,7 +601,7 @@ sub parse_config_file {
 		if ($var eq 'include_conf') {
 			$value =~ /^`(.*)`$/;
 			if (   (defined($value) && -f $value && -r $value)
-				|| (defined($1) && is_valid_script($1))) {
+				|| (defined($1) && Rsnapshot::Path::is_valid_script($1))) {
 				$line_syntax_ok = 1;
 				parse_config_file($value);
 			}
@@ -639,8 +641,8 @@ sub parse_config_file {
 		if ($var eq 'snapshot_root') {
 
 			# make sure this is a full path
-			if (0 == is_valid_local_abs_path($value)) {
-				if (is_ssh_path($value) || is_anon_rsync_path($value) || is_cwrsync_path($value)) {
+			if (0 == Rsnapshot::Path::is_valid_local_abs_path($value)) {
+				if (Rsnapshot::Path::is_ssh_path($value) || Rsnapshot::Path::is_anon_rsync_path($value) || Rsnapshot::Path::is_cwrsync_path($value)) {
 					config_err($file_line_num,
 						"$line - snapshot_root must be a local path - you cannot have a remote snapshot_root");
 				}
@@ -673,7 +675,7 @@ sub parse_config_file {
 			}
 
 			# remove the trailing slash(es) if present
-			$value = remove_trailing_slash($value);
+			$value = Rsnapshot::Path::remove_trailing_slash($value);
 
 			$config_vars{'snapshot_root'} = $value;
 			$line_syntax_ok = 1;
@@ -729,7 +731,7 @@ sub parse_config_file {
 		# CHECK FOR RSYNC (required)
 		if ($var eq 'cmd_rsync') {
 			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == is_real_local_abs_path($value))) {
+			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
 				$config_vars{'cmd_rsync'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -743,7 +745,7 @@ sub parse_config_file {
 		# CHECK FOR SSH (optional)
 		if ($var eq 'cmd_ssh') {
 			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == is_real_local_abs_path($value))) {
+			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
 				$config_vars{'cmd_ssh'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -757,7 +759,7 @@ sub parse_config_file {
 		# CHECK FOR GNU cp (optional)
 		if ($var eq 'cmd_cp') {
 			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == is_real_local_abs_path($value))) {
+			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
 				$config_vars{'cmd_cp'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -771,7 +773,7 @@ sub parse_config_file {
 		# CHECK FOR rm (optional)
 		if ($var eq 'cmd_rm') {
 			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == is_real_local_abs_path($value))) {
+			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
 				$config_vars{'cmd_rm'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -785,7 +787,7 @@ sub parse_config_file {
 		# CHECK FOR LOGGER (syslog program) (optional)
 		if ($var eq 'cmd_logger') {
 			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == is_real_local_abs_path($value))) {
+			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
 				$config_vars{'cmd_logger'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -799,7 +801,7 @@ sub parse_config_file {
 		# CHECK FOR du (optional)
 		if ($var eq 'cmd_du') {
 			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == is_real_local_abs_path($value))) {
+			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
 				$config_vars{'cmd_du'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -812,7 +814,7 @@ sub parse_config_file {
 
 		# CHECK FOR lvcreate (optional)
 		if ($var eq 'linux_lvm_cmd_lvcreate') {
-			if (is_valid_script($value)) {
+			if (Rsnapshot::Path::is_valid_script($value)) {
 				$config_vars{'linux_lvm_cmd_lvcreate'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -825,7 +827,7 @@ sub parse_config_file {
 
 		# CHECK FOR lvremove (optional)
 		if ($var eq 'linux_lvm_cmd_lvremove') {
-			if (is_valid_script($value)) {
+			if (Rsnapshot::Path::is_valid_script($value)) {
 				$config_vars{'linux_lvm_cmd_lvremove'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -838,7 +840,7 @@ sub parse_config_file {
 
 		# CHECK FOR mount (optional)
 		if ($var eq 'linux_lvm_cmd_mount') {
-			if (is_valid_script($value)) {
+			if (Rsnapshot::Path::is_valid_script($value)) {
 				$config_vars{'linux_lvm_cmd_mount'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -851,7 +853,7 @@ sub parse_config_file {
 
 		# CHECK FOR umount (optional)
 		if ($var eq 'linux_lvm_cmd_umount') {
-			if (is_valid_script($value)) {
+			if (Rsnapshot::Path::is_valid_script($value)) {
 				$config_vars{'linux_lvm_cmd_umount'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -867,7 +869,7 @@ sub parse_config_file {
 			my $script;    # script file (no args)
 
 			# make sure script exists and is executable
-			if (!is_valid_script($value, \$script)) {
+			if (!Rsnapshot::Path::is_valid_script($value, \$script)) {
 				config_err($file_line_num,
 					"$line - \"$script\" is not executable or can't be found."
 					  . ($script !~ m{^/} ? " Please use an absolute path." : ""));
@@ -885,7 +887,7 @@ sub parse_config_file {
 			my $script;    # script file (no args)
 
 			# make sure script exists and is executable
-			if (!is_valid_script($value, \$script)) {
+			if (!Rsnapshot::Path::is_valid_script($value, \$script)) {
 				config_err($file_line_num,
 					"$line - \"$script\" is not executable or can't be found."
 					  . ($script !~ m{^/} ? " Please use an absolute path." : ""));
@@ -901,7 +903,7 @@ sub parse_config_file {
 		# CHECK FOR rsnapshot-diff (optional)
 		if ($var eq 'cmd_rsnapshot_diff') {
 			$value =~ s/\s+$//;
-			if ((-f "$value") && (-x "$value") && (1 == is_real_local_abs_path($value))) {
+			if ((-f "$value") && (-x "$value") && (1 == Rsnapshot::Path::is_real_local_abs_path($value))) {
 				$config_vars{'cmd_rsnapshot_diff'} = $value;
 				$line_syntax_ok = 1;
 				next;
@@ -994,11 +996,11 @@ sub parse_config_file {
 			}
 
 			# make sure we aren't traversing directories
-			if (is_directory_traversal($src)) {
+			if (Rsnapshot::Path::is_directory_traversal($src)) {
 				config_err($file_line_num, "$line - Directory traversal attempted in $src");
 				next;
 			}
-			if (is_directory_traversal($dest)) {
+			if (Rsnapshot::Path::is_directory_traversal($dest)) {
 				config_err($file_line_num, "$line - Directory traversal attempted in $dest");
 				next;
 			}
@@ -1006,12 +1008,12 @@ sub parse_config_file {
 			# validate source path
 			#
 			# local absolute?
-			if (is_real_local_abs_path($src)) {
+			if (Rsnapshot::Path::is_real_local_abs_path($src)) {
 				$line_syntax_ok = 1;
 
 				# syntactically valid remote ssh?
 			}
-			elsif (is_ssh_path($src)) {
+			elsif (Rsnapshot::Path::is_ssh_path($src)) {
 
 				# if it's an ssh path, make sure we have ssh
 				if (!defined($config_vars{'cmd_ssh'})) {
@@ -1022,17 +1024,17 @@ sub parse_config_file {
 
 				# if it's anonymous rsync, we're ok
 			}
-			elsif (is_anon_rsync_path($src)) {
+			elsif (Rsnapshot::Path::is_anon_rsync_path($src)) {
 				$line_syntax_ok = 1;
 
 				# check for cwrsync
 			}
-			elsif (is_cwrsync_path($src)) {
+			elsif (Rsnapshot::Path::is_cwrsync_path($src)) {
 				$line_syntax_ok = 1;
 
 				# check for lvm
 			}
-			elsif (is_linux_lvm_path($src)) {
+			elsif (Rsnapshot::Path::is_linux_lvm_path($src)) {
 
 				# if it's an lvm path, make sure we have lvm commands and arguments
 				if (!defined($config_vars{'linux_lvm_cmd_lvcreate'})) {
@@ -1088,7 +1090,7 @@ sub parse_config_file {
 			# validate destination path
 			#
 			# make sure we have a local NON absolute path for dest
-			if (!is_valid_local_non_abs_path($dest)) {
+			if (!Rsnapshot::Path::is_valid_local_non_abs_path($dest)) {
 				config_err($file_line_num, "$line - Backup destination $dest must be a local, relative path");
 				next;
 			}
@@ -1105,7 +1107,7 @@ sub parse_config_file {
 			# remember src/dest
 			my %hash;
 			$hash{'src'}  = $src;
-			$hash{'dest'} = normalize_dest_file_path_part($dest);
+			$hash{'dest'} = Rsnapshot::Path::normalize_dest_file_path_part($dest);
 			if (defined($opts_ref)) {
 				$hash{'opts'} = $opts_ref;
 			}
@@ -1118,7 +1120,7 @@ sub parse_config_file {
 			#
 			# This should work in any version of rsync since 2.6.4 except for 2.6.7, due to a bug:
 			# http://lists.samba.org/archive/rsync/2006-March/014953.html
-			if ((is_real_local_abs_path("$src")) && ($config_vars{'snapshot_root'} =~ m/^$src/)) {
+			if ((Rsnapshot::Path::is_real_local_abs_path("$src")) && ($config_vars{'snapshot_root'} =~ m/^$src/)) {
 				$hash{'opts'}{'extra_rsync_long_args'} .= sprintf(' --filter=-/_%s', $config_vars{'snapshot_root'});
 			}
 
@@ -1149,19 +1151,19 @@ sub parse_config_file {
 			$script = $script_argv[0];
 
 			# make sure the destination is a relative path
-			if (0 == is_valid_local_non_abs_path($dest)) {
+			if (0 == Rsnapshot::Path::is_valid_local_non_abs_path($dest)) {
 				config_err($file_line_num, "$line - Backup destination $dest must be a local, relative path");
 				next;
 			}
 
 			# make sure we aren't traversing directories (exactly 2 dots can't be next to each other)
-			if (1 == is_directory_traversal($dest)) {
+			if (1 == Rsnapshot::Path::is_directory_traversal($dest)) {
 				config_err($file_line_num, "$line - Directory traversal attempted in $dest");
 				next;
 			}
 
 			# make sure script exists and is executable
-			if (((!-f "$script") or (!-x "$script")) or !is_real_local_abs_path($script)) {
+			if (((!-f "$script") or (!-x "$script")) or !Rsnapshot::Path::is_real_local_abs_path($script)) {
 				config_err($file_line_num,
 					"$line - \"$script\" is not executable or can't be found."
 					  . ($script !~ m{^/} ? " Please use an absolute path." : ""));
@@ -1169,7 +1171,7 @@ sub parse_config_file {
 			}
 
 			$hash{'script'} = $full_script;
-			$hash{'dest'}   = normalize_dest_file_path_part($dest);
+			$hash{'dest'}   = Rsnapshot::Path::normalize_dest_file_path_part($dest);
 
 			$line_syntax_ok = 1;
 
@@ -1213,7 +1215,7 @@ sub parse_config_file {
 				config_err($file_line_num, "$line - link_dest can not be blank");
 				next;
 			}
-			if (!is_boolean($value)) {
+			if (!Rsnapshot::Value::is_boolean($value)) {
 				config_err($file_line_num,
 					"$line - \"$value\" is not a legal value for link_dest, must be 0 or 1 only");
 				next;
@@ -1230,7 +1232,7 @@ sub parse_config_file {
 				config_err($file_line_num, "$line - one_fs can not be blank");
 				next;
 			}
-			if (!is_boolean($value)) {
+			if (!Rsnapshot::Value::is_boolean($value)) {
 				config_err($file_line_num,
 					"$line - \"$value\" is not a legal value for one_fs, must be 0 or 1 only");
 				next;
@@ -1244,7 +1246,7 @@ sub parse_config_file {
 		# LOCKFILE
 		if ($var eq 'lockfile') {
 			if (!defined($value)) { config_err($file_line_num, "$line - lockfile can not be blank"); }
-			if (0 == is_valid_local_abs_path("$value")) {
+			if (0 == Rsnapshot::Path::is_valid_local_abs_path("$value")) {
 				config_err($file_line_num, "$line - lockfile must be a full path");
 				next;
 			}
@@ -1259,7 +1261,7 @@ sub parse_config_file {
 				config_err($file_line_num, "$line - stop_on_stale_lockfile can not be blank");
 				next;
 			}
-			if (!is_boolean($value)) {
+			if (!Rsnapshot::Value::is_boolean($value)) {
 				config_err($file_line_num,
 					"$line - \"$value\" is not a legal value for stop_on_stale_lockfile, must be 0 or 1 only");
 				next;
@@ -1296,11 +1298,11 @@ sub parse_config_file {
 
 		# INCLUDE FILE
 		if ($var eq 'include_file') {
-			if (0 == is_real_local_abs_path($value)) {
+			if (0 == Rsnapshot::Path::is_real_local_abs_path($value)) {
 				config_err($file_line_num, "$line - include_file $value must be a valid absolute path");
 				next;
 			}
-			elsif (1 == is_directory_traversal($value)) {
+			elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
 				config_err($file_line_num, "$line - Directory traversal attempted in $value");
 				next;
 			}
@@ -1326,11 +1328,11 @@ sub parse_config_file {
 
 		# EXCLUDE FILE
 		if ($var eq 'exclude_file') {
-			if (0 == is_real_local_abs_path($value)) {
+			if (0 == Rsnapshot::Path::is_real_local_abs_path($value)) {
 				config_err($file_line_num, "$line - exclude_file $value must be a valid absolute path");
 				next;
 			}
-			elsif (1 == is_directory_traversal($value)) {
+			elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
 				config_err($file_line_num, "$line - Directory traversal attempted in $value");
 				next;
 			}
@@ -1358,7 +1360,7 @@ sub parse_config_file {
 		if ($var eq 'rsync_short_args') {
 
 			# must be in the format '-abcde'
-			if (0 == is_valid_rsync_short_args($value)) {
+			if (0 == Rsnapshot::Value::is_valid_rsync_short_args($value)) {
 				config_err($file_line_num, "$line - rsync_short_args \"$value\" not in correct format");
 				next;
 			}
@@ -1414,11 +1416,11 @@ sub parse_config_file {
 
 		# LOGFILE
 		if ($var eq 'logfile') {
-			if (0 == is_valid_local_abs_path($value)) {
+			if (0 == Rsnapshot::Path::is_valid_local_abs_path($value)) {
 				config_err($file_line_num, "$line - logfile must be a valid absolute path");
 				next;
 			}
-			elsif (1 == is_directory_traversal($value)) {
+			elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
 				config_err($file_line_num, "$line - Directory traversal attempted in $value");
 				next;
 			}
@@ -1435,7 +1437,7 @@ sub parse_config_file {
 
 		# VERBOSE
 		if ($var eq 'verbose') {
-			if (1 == is_valid_loglevel($value)) {
+			if (1 == Rsnapshot::Value::is_valid_loglevel($value)) {
 				if (!defined($verbose)) {
 					$verbose = $value;
 				} elsif($verbose < $value ) {
@@ -1453,7 +1455,7 @@ sub parse_config_file {
 
 		# LOGLEVEL
 		if ($var eq 'loglevel') {
-			if (1 == is_valid_loglevel($value)) {
+			if (1 == Rsnapshot::Value::is_valid_loglevel($value)) {
 				if (!defined($loglevel)) {
 					$loglevel = $value;
 				}
@@ -1473,7 +1475,7 @@ sub parse_config_file {
 				config_err($file_line_num, "$line - use_lazy_deletes can not be blank");
 				next;
 			}
-			if (!is_boolean($value)) {
+			if (!Rsnapshot::Value::is_boolean($value)) {
 				config_err($file_line_num,
 					"$line - \"$value\" is not a legal value for use_lazy_deletes, must be 0 or 1 only");
 				next;
@@ -1490,7 +1492,7 @@ sub parse_config_file {
 				config_err($file_line_num, "$line - rsync_numtries can not be blank");
 				next;
 			}
-			if (!is_valid_rsync_numtries($value)) {
+			if (!Rsnapshot::Value::is_valid_rsync_numtries($value)) {
 				config_err($file_line_num,
 					"$line - \"$value\" is not a legal value for rsync_numtries, must be greater than or equal to 1");
 				next;
@@ -1508,7 +1510,7 @@ sub parse_config_file {
 				next;
 			}
 
-			if (!is_integer($value)) {
+			if (!Rsnapshot::Value::is_integer($value)) {
 				config_err($file_line_num, "$line - rsync_wait_between_tries must be an integer");
 				next;
 			}
@@ -1825,7 +1827,7 @@ sub parse_backup_opts {
 		# VALIDATE ARGS
 		# one_fs
 		if ($name eq 'one_fs') {
-			if (!is_boolean($parsed_opts{'one_fs'})) {
+			if (!Rsnapshot::Value::is_boolean($parsed_opts{'one_fs'})) {
 				return (undef);
 			}
 
@@ -1834,7 +1836,7 @@ sub parse_backup_opts {
 		elsif ($name eq 'rsync_short_args') {
 
 			# must be in the format '-abcde'
-			if (0 == is_valid_rsync_short_args($value)) {
+			if (0 == Rsnapshot::Value::is_valid_rsync_short_args($value)) {
 				print_err("rsync_short_args \"$value\" not in correct format", 2);
 				return (undef);
 			}
@@ -1894,11 +1896,11 @@ sub parse_backup_opts {
 		elsif ($name eq 'include_file') {
 
 			# verify that this file exists and is readable
-			if (0 == is_real_local_abs_path($value)) {
+			if (0 == Rsnapshot::Path::is_real_local_abs_path($value)) {
 				print_err("include_file $value must be a valid absolute path", 2);
 				return (undef);
 			}
-			elsif (1 == is_directory_traversal($value)) {
+			elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
 				print_err("Directory traversal attempted in $value", 2);
 				return (undef);
 			}
@@ -1927,11 +1929,11 @@ sub parse_backup_opts {
 		elsif ($name eq 'exclude_file') {
 
 			# verify that this file exists and is readable
-			if (0 == is_real_local_abs_path($value)) {
+			if (0 == Rsnapshot::Path::is_real_local_abs_path($value)) {
 				print_err("exclude_file $value must be a valid absolute path", 2);
 				return (undef);
 			}
-			elsif (1 == is_directory_traversal($value)) {
+			elsif (1 == Rsnapshot::Path::is_directory_traversal($value)) {
 				print_err("Directory traversal attempted in $value", 2);
 				return (undef);
 			}
@@ -2455,14 +2457,14 @@ sub add_lockfile {
 	my $lockfile = $config_vars{'lockfile'};
 
 	# valid?
-	if (0 == is_valid_local_abs_path($lockfile)) {
+	if (0 == Rsnapshot::Path::is_valid_local_abs_path($lockfile)) {
 		print_err("Lockfile $lockfile is not a valid file name", 1);
 		syslog_err("Lockfile $lockfile is not a valid file name");
 		exit(1);
 	}
 
 	# does a lockfile already exist?
-	if (1 == is_real_local_abs_path($lockfile)) {
+	if (1 == Rsnapshot::Path::is_real_local_abs_path($lockfile)) {
 		if (!open(LOCKFILE, $lockfile)) {
 			print_err("Lockfile $lockfile exists and can't be read, can not continue!", 1);
 			syslog_err("Lockfile $lockfile exists and can't be read, can not continue");
@@ -2795,308 +2797,6 @@ sub exit_no_config_file {
 	exit(1);
 }
 
-# accepts a loglevel
-# returns 1 if it's valid, 0 otherwise
-sub is_valid_loglevel {
-	my $value = shift(@_);
-
-	if (!defined($value)) { return (0); }
-
-	if ($value =~ m/^\d$/) {
-		if (($value >= 1) && ($value <= 5)) {
-			return (1);
-		}
-	}
-
-	return (0);
-}
-
-# accepts a positive number formatted as string
-# returns 1 if it's valid, 0 otherwise
-sub is_valid_rsync_numtries {
-	my $value = shift(@_);
-	if (!defined($value)) { return (0); }
-
-	if ($value =~ m/^\d+$/) {
-		if (($value >= 1)) {
-			return (1);
-		}
-	}
-}
-
-# accepts one argument
-# checks if argument is a integer
-# returns 1 on success, 0 on failure
-sub is_integer {
-	my $var = shift(@_);
-
-	if (!defined($var))   { return (0); }
-	if ($var !~ m/^\d+$/) { return (0); }
-
-	return (1);
-}
-
-# accepts one argument
-# checks to see if that argument is set to 1 or 0
-# returns 1 on success, 0 on failure
-sub is_boolean {
-	my $var = shift(@_);
-
-	if (!defined($var))   { return (0); }
-	if ($var !~ m/^\d+$/) { return (0); }
-
-	if (1 == $var) { return (1); }
-	if (0 == $var) { return (1); }
-
-	return (0);
-}
-
-# accepts string
-# returns 1 if it is a comment line (beginning with #)
-# returns 0 otherwise
-sub is_comment {
-	my $str = shift(@_);
-
-	if (!defined($str)) { return (undef); }
-	if ($str =~ m/^#/)  { return (1); }
-	return (0);
-}
-
-# accepts string
-# returns 1 if it is blank, or just pure white space
-# returns 0 otherwise
-sub is_blank {
-	my $str = shift(@_);
-
-	if (!defined($str)) { return (undef); }
-	if ($str !~ m/\S/)  { return (1); }
-	return (0);
-}
-
-# accepts path
-# returns 1 if it's a valid ssh path
-# returns 0 otherwise
-sub is_ssh_path {
-	my $path = shift(@_);
-
-	if (!defined($path)) { return (undef); }
-
-	# make sure we don't have leading/trailing spaces
-	if ($path =~ m/^\s/) { return (undef); }
-	if ($path =~ m/\s$/) { return (undef); }
-
-	# don't match paths that look like URIs (rsync://, etc.)
-	if ($path =~ m,://,) { return (undef); }
-
-	# must have [user@]host:[~.]/path syntax for ssh
-	if ($path =~ m/^(.*?\@)?.*?:[~.]?\/.*$/) { return (1); }
-
-	return (0);
-}
-
-# accepts path
-# returns 1 if it's a valid cwrsync server path (user@host::sharename)
-# return 0 otherwise
-sub is_cwrsync_path {
-	my $path = shift(@_);
-	if (!defined($path))       { return (undef); }
-	if ($path =~ m/^[^\/]+::/) { return (1); }
-
-	return (0);
-}
-
-# accepts path
-# returns 1 if it's a syntactically valid anonymous rsync path
-# returns 0 otherwise
-sub is_anon_rsync_path {
-	my $path = shift(@_);
-
-	if (!defined($path))            { return (undef); }
-	if ($path =~ m/^rsync:\/\/.*$/) { return (1); }
-
-	return (0);
-}
-
-# accepts path
-# returns 1 if it's a syntactically valid LVM path
-# returns 0 otherwise
-sub is_linux_lvm_path {
-	my $path = shift(@_);
-
-	if (!defined($path))        { return (undef); }
-	if ($path =~ m|^lvm://.*$|) { return (1); }
-
-	return (0);
-}
-
-# accepts proposed list for rsync_short_args
-# makes sure that rsync_short_args is in the format '-abcde'
-# (not '-a -b' or '-ab c', etc)
-# returns 1 if it's OK, or 0 otherwise
-sub is_valid_rsync_short_args {
-	my $rsync_short_args = shift(@_);
-
-	if (!defined($rsync_short_args)) { return (0); }
-
-	# no blank space allowed
-	if ($rsync_short_args =~ m/\s/) { return (0); }
-
-	# first character must be a dash, followed by alphanumeric characters
-	if ($rsync_short_args !~ m/^\-{1,1}\w+$/) { return (0); }
-
-	return (1);
-}
-
-# accepts path
-# returns 1 if it's a real absolute path that currently exists
-# returns 0 otherwise
-sub is_real_local_abs_path {
-	my $path = shift(@_);
-
-	if (!defined($path)) { return (undef); }
-	if (1 == is_valid_local_abs_path($path)) {
-
-		# check for symlinks first, since they might not link to a real file
-		if ((-l "$path") or (-e "$path")) {
-			return (1);
-		}
-	}
-
-	return (0);
-}
-
-# accepts path
-# returns 1 if it's a syntactically valid absolute path
-# returns 0 otherwise
-sub is_valid_local_abs_path {
-	my $path = shift(@_);
-
-	if (!defined($path)) { return (undef); }
-	if ($path =~ m/^\//) {
-		if (0 == is_directory_traversal($path)) {
-			return (1);
-		}
-	}
-
-	return (0);
-}
-
-# accepts path
-# returns 1 if it's a syntactically valid non-absolute (relative) path
-# returns 0 otherwise
-# does not check for directory traversal, since we want to use
-# a different error message if there is ".." in the path
-sub is_valid_local_non_abs_path {
-	my $path = shift(@_);
-
-	if (!defined($path)) { return (0); }
-	if ($path =~ m/^\//) {
-		return (0);    # Absolute path => bad
-	}
-
-	if ($path =~ m/^\S/) {
-		return (1);    # Starts with a non-whitespace => good
-	}
-	else {
-		return (0);    # Empty or starts with whitespace => bad
-	}
-}
-
-# accepts path
-# returns 1 if it's a directory traversal attempt
-# returns 0 if it's safe
-sub is_directory_traversal {
-	my $path = shift(@_);
-
-	if (!defined($path)) { return (undef); }
-
-	# /..
-	if ($path =~ m/\/\.\./) { return (1); }
-
-	# ../
-	if ($path =~ m/\.\.\//) { return (1); }
-	return (0);
-}
-
-# accepts path
-# returns 1 if it's a file (doesn't have a trailing slash)
-# returns 0 otherwise
-sub is_file {
-	my $path = shift(@_);
-
-	if (!defined($path)) { return (undef); }
-
-	if ($path !~ m/\/$/o) {
-		return (1);
-	}
-
-	return (0);
-}
-
-# accepts path
-# returns 1 if it's a directory (has a trailing slash)
-# returns 0 otherwise
-sub is_directory {
-	my $path = shift(@_);
-
-	if (!defined($path)) { return (undef); }
-
-	if ($path =~ m/\/$/o) {
-		return (1);
-	}
-
-	return (0);
-}
-
-# accepts a string with a script file and optional arguments
-# returns 1 if it the script file exists, is executable and has absolute path.
-# returns 0 otherwise
-sub is_valid_script {
-	my $full_script = shift(@_);    # script to run (including args)
-	my $script_ref  = shift(@_);    # reference to script file name
-	my $script;                     # script file (no args)
-	my @script_argv;                # all script arguments
-
-	# get the base name of the script, not counting any arguments to it
-	@script_argv = split(/\s+/, $full_script);
-	$script      = $script_argv[0];
-	$$script_ref = $script;                      # Output $script in case caller wants it
-
-	# make sure script exists and is executable
-	if (-f "$script" && -x "$script" && is_real_local_abs_path($script)) {
-		return 1;
-	}
-	return 0;
-}
-
-# accepts string
-# removes trailing slash, returns the string
-sub remove_trailing_slash {
-	my $str = shift(@_);
-
-	# it's not a trailing slash if it's the root filesystem
-	if ($str eq '/') { return ($str); }
-
-	# it's not a trailing slash if it's a remote root filesystem
-	if ($str =~ m%:/$%) { return ($str); }
-
-	$str =~ s/\/+$//;
-
-	return ($str);
-}
-
-# accepts string
-# partially normalizes file path intended to be prefixed with some other path (such as backup dest)
-# does not handle symlinks or '..'
-sub normalize_dest_file_path_part {
-  my $str = shift(@_);
-  # it's not a trailing slash if it's the root filesystem
-  if ($str eq '/') { return ($str); }
-  $str =~ s/^\.\/|\/\.\/|\.$/\//g;
-  $str =~ s/\/+/\//g;
-  return ($str);
-}
-
 # accepts the interval (cmd) to run against
 # returns nothing
 # calls the appropriate subroutine, depending on whether this is the lowest interval or a higher one
@@ -3305,8 +3005,8 @@ sub backup_lowest_interval {
 			# if we're doing a sync and we specified an parameter on the command line (for the destination path),
 			# only sync directories matching the destination path
 			if (($$id_ref{'interval'} eq 'sync') && (defined($sync_dest_dir))) {
-				my $avail_path = remove_trailing_slash($$bp_ref{'dest'});
-				my $req_path   = remove_trailing_slash($sync_dest_dir);
+				my $avail_path = Rsnapshot::Path::remove_trailing_slash($$bp_ref{'dest'});
+				my $req_path   = Rsnapshot::Path::remove_trailing_slash($sync_dest_dir);
 
 				# if we have a match, sync this entry
 				if ($avail_path eq $req_path) {
@@ -3676,8 +3376,8 @@ sub rsync_backup_point {
 			my $tmp_rollback_point = $rollback_point;
 
 			# don't compare the slashes at the end
-			$tmp_dest           = remove_trailing_slash($tmp_dest);
-			$tmp_rollback_point = remove_trailing_slash($tmp_rollback_point);
+			$tmp_dest           = Rsnapshot::Path::remove_trailing_slash($tmp_dest);
+			$tmp_rollback_point = Rsnapshot::Path::remove_trailing_slash($tmp_rollback_point);
 
 			if ("$tmp_dest" eq "$tmp_rollback_point") {
 				print_warn("$src skipped due to rollback plan", 2);
@@ -3765,13 +3465,13 @@ sub rsync_backup_point {
 	# SEE WHAT KIND OF SOURCE WE'RE DEALING WITH
 	#
 	# local filesystem
-	if (is_real_local_abs_path($src)) {
+	if (Rsnapshot::Path::is_real_local_abs_path($src)) {
 
 		# no change
 
 		# if this is a user@host:/path (or ...:./path, or ...:~/...), use ssh
 	}
-	elsif (is_ssh_path($src)) {
+	elsif (Rsnapshot::Path::is_ssh_path($src)) {
 
 		# if we have any args for SSH, add them
 		if (defined($ssh_args)) {
@@ -3786,21 +3486,21 @@ sub rsync_backup_point {
 
 		# anonymous rsync
 	}
-	elsif (is_anon_rsync_path($src)) {
+	elsif (Rsnapshot::Path::is_anon_rsync_path($src)) {
 
 		# make rsync quiet if we're running in quiet mode
 		if ($verbose < 2) { $rsync_short_args .= 'q'; }
 
 		# cwrsync path
 	}
-	elsif (is_cwrsync_path($src)) {
+	elsif (Rsnapshot::Path::is_cwrsync_path($src)) {
 
 		# make rsync quiet if we're running in quiet mode
 		if ($verbose < 2) { $rsync_short_args .= 'q'; }
 
 		# LVM path
 	}
-	elsif (is_linux_lvm_path($src)) {
+	elsif (Rsnapshot::Path::is_linux_lvm_path($src)) {
 
 		# take LVM snapshot and mount, reformat src into local path
 
@@ -3865,7 +3565,7 @@ sub rsync_backup_point {
 	#   This is necessary because --link-dest only works on directories
 	#
 	if (   (1 == $link_dest)
-		&& (is_file($src))
+		&& (Rsnapshot::Path::is_file($src))
 		&& defined($interval_link_dest)
 		&& defined($interval_num_link_dest)
 		&& (-f "$config_vars{'snapshot_root'}/$interval_link_dest.$interval_num_link_dest/$$bp_ref{'dest'}")
@@ -4560,7 +4260,7 @@ sub create_backup_point_dir {
 
 	# make sure we DON'T have a trailing slash (for mkpath)
 	if ($destpath =~ m/\/$/) {
-		$destpath = remove_trailing_slash($destpath);
+		$destpath = Rsnapshot::Path::remove_trailing_slash($destpath);
 	}
 
 	# create the directory if it doesn't exist
@@ -4831,8 +4531,8 @@ sub display_cp_al {
 	my $dest = shift(@_);
 
 	# remove trailing slashes (for newer versions of GNU cp)
-	$src  = remove_trailing_slash($src);
-	$dest = remove_trailing_slash($dest);
+	$src  = Rsnapshot::Path::remove_trailing_slash($src);
+	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
 
 	if (!defined($src))  { bail('src not defined in display_cp_al()'); }
 	if (!defined($dest)) { bail('dest not defined in display_cp_al()'); }
@@ -4913,8 +4613,8 @@ sub gnu_cp_al {
 	if (!defined($dest)) { return (0); }
 
 	# remove trailing slashes (for newer versions of GNU cp)
-	$src  = remove_trailing_slash($src);
-	$dest = remove_trailing_slash($dest);
+	$src  = Rsnapshot::Path::remove_trailing_slash($src);
+	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
 
 	if (!-d "$src") {
 		print_err("gnu_cp_al() needs a valid directory as an argument", 2);
@@ -4967,8 +4667,8 @@ sub native_cp_al {
 
 	# strip trailing slashes off the directories,
 	# since we'll add them back on later
-	$src  = remove_trailing_slash($src);
-	$dest = remove_trailing_slash($dest);
+	$src  = Rsnapshot::Path::remove_trailing_slash($src);
+	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
 
 	# LSTAT SRC
 	my $st = lstat("$src");
@@ -4982,7 +4682,7 @@ sub native_cp_al {
 
 		# print and/or log this if necessary
 		if (($verbose > 4) or ($loglevel > 4)) {
-			my $cmd_string = "mkdir(\"$dest\", " . get_perms($st->mode) . ")";
+			my $cmd_string = "mkdir(\"$dest\", " . Rsnapshot::Path::get_perms($st->mode) . ")";
 
 			if ($verbose > 4) {
 				print_cmd($cmd_string);
@@ -5391,11 +5091,11 @@ sub show_disk_usage {
 		# consolidate multiple slashes
 		$dest_path =~ s/\/+/\//o;
 
-		if (is_directory_traversal($dest_path)) {
+		if (Rsnapshot::Path::is_directory_traversal($dest_path)) {
 			print STDERR "ERROR: Directory traversal is not allowed\n";
 			exit(1);
 		}
-		if (!is_valid_local_non_abs_path($dest_path)) {
+		if (!Rsnapshot::Path::is_valid_local_non_abs_path($dest_path)) {
 			print STDERR "ERROR: Full paths are not allowed\n";
 			exit(1);
 		}
@@ -5539,7 +5239,7 @@ sub show_rsnapshot_diff {
 		for (my $i = 0; $i < 2; $i++) {
 
 			# no interval would start with ../
-			if (is_directory_traversal("$paths_in[$i]")) {
+			if (Rsnapshot::Path::is_directory_traversal("$paths_in[$i]")) {
 				$cmd_args[$i] = $paths_in[$i];
 
 				# if this directory exists locally, it must be local
@@ -5549,7 +5249,7 @@ sub show_rsnapshot_diff {
 
 				# absolute path
 			}
-			elsif (is_valid_local_abs_path("$paths_in[$i]")) {
+			elsif (Rsnapshot::Path::is_valid_local_abs_path("$paths_in[$i]")) {
 				$cmd_args[$i] = $paths_in[$i];
 
 				# we didn't find it locally, but it's in the snapshot root
@@ -5568,8 +5268,8 @@ sub show_rsnapshot_diff {
 	}
 
 	# remove trailing slashes from directories
-	$cmd_args[0] = remove_trailing_slash($cmd_args[0]);
-	$cmd_args[1] = remove_trailing_slash($cmd_args[1]);
+	$cmd_args[0] = Rsnapshot::Path::remove_trailing_slash($cmd_args[0]);
+	$cmd_args[1] = Rsnapshot::Path::remove_trailing_slash($cmd_args[1]);
 
 	# increase verbosity (by possibly sticking a verbose flag in as the first argument)
 	#
@@ -5647,8 +5347,8 @@ sub sync_if_different {
 
 	# strip trailing slashes off the directories,
 	# since we'll add them back on later
-	$src  = remove_trailing_slash($src);
-	$dest = remove_trailing_slash($dest);
+	$src  = Rsnapshot::Path::remove_trailing_slash($src);
+	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
 
 	# copy everything from src to dest
 	# print and/or log this if necessary
@@ -5712,8 +5412,8 @@ sub sync_cp_src_dest {
 
 	# strip trailing slashes off the directories,
 	# since we'll add them back on later
-	$src  = remove_trailing_slash($src);
-	$dest = remove_trailing_slash($dest);
+	$src  = Rsnapshot::Path::remove_trailing_slash($src);
+	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
 
 	# LSTAT SRC
 	my $st = lstat("$src");
@@ -5941,8 +5641,8 @@ sub sync_rm_dest {
 
 	# strip trailing slashes off the directories,
 	# since we'll add them back on later
-	$src  = remove_trailing_slash($src);
-	$dest = remove_trailing_slash($dest);
+	$src  = Rsnapshot::Path::remove_trailing_slash($src);
+	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
 
 	# delete anything from dest that isn't found in src
 	$dh = new DirHandle("$dest");
@@ -6122,21 +5822,6 @@ sub copy_symlink {
 	}
 
 	return (1);
-}
-
-# accepts a file permission number from $st->mode (e.g., 33188)
-# returns a "normal" file permission number (e.g., 644)
-# do the appropriate bit shifting to get a "normal" UNIX file permission mode
-sub get_perms {
-	my $raw_mode = shift(@_);
-
-	if (!defined($raw_mode)) { return (undef); }
-
-	# a lot of voodoo for just one line
-	# http://www.perlmonks.org/index.pl?node_id=159906
-	my $mode = sprintf("%04o", ($raw_mode & 07777));
-
-	return ($mode);
 }
 
 # accepts return value from the system() command
@@ -7189,7 +6874,6 @@ Backs up the LVM logical volume called home, of volume group vg0, to
 snapshot for each lvm:// entry.
 
 =back
-
 
 B<backup_script      /usr/local/bin/backup_database.sh   db_backup/>
 
