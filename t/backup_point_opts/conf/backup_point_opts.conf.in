@@ -1,0 +1,5 @@
+config_version	1.2
+snapshot_root	@SNAP@
+cmd_rsync	@RSYNC@
+interval	hourly	3
+backup	@TEMP@/a/	localhost/	include=*.log,exclude=*.tmp,one_fs=1

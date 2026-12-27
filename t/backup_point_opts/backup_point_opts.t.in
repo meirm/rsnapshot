@@ -1,0 +1,25 @@
+#!@PERL@
+
+use strict;
+use warnings;
+use Test::More tests => 6;
+use SysWrap;
+
+# Per-backup-point options: include=, exclude=, one_fs= and the invalid value
+# path. These exercise the option table in parse_backup_opts; before it existed
+# nothing covered them.
+
+my $conf = "@TEST@/backup_point_opts/conf/backup_point_opts.conf";
+
+my $out = rsnapshot_output("-c $conf -t hourly");
+like( $out, qr{--include=\*\.log}, 'include= becomes an --include rsync argument' );
+like( $out, qr{--exclude=\*\.tmp}, 'exclude= becomes an --exclude rsync argument' );
+like( $out, qr{rsync -ax},         'one_fs=1 adds x to the rsync short args' );
+
+ok( 0 == rsnapshot("-c $conf configtest"), 'a valid per-backup-point option configuration passes configtest' );
+
+ok( 0 != rsnapshot("-c @TEST@/backup_point_opts/conf/one_fs_bad.conf configtest"),
+	'one_fs=maybe is rejected' );
+
+my $bad = rsnapshot_output("-c @TEST@/backup_point_opts/conf/one_fs_bad.conf configtest 2>&1");
+like( $bad, qr/on line \d+/, 'the error names the config line' );

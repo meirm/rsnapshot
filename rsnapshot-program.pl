@@ -3582,6 +3582,7 @@ sub _rsync_apply_point_opts {
 
 	$$short_ref = $args->{short};
 	$$ssh_ref   = $args->{ssh};
+	@$long_ref  = @{ $args->{long} };
 
 	return;
 }
