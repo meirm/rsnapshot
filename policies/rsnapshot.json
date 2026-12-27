@@ -1,7 +1,7 @@
 {
   "name": "rsnapshot",
   "version": 1,
-  "description": "Policy for the rsnapshot scripts, applied as a ratchet. Wave 1: every construct ban is now on, including system_exec and backtick, because process execution lives in lib/Rsnapshot/Command.pm (the one audited module, excluded from the strict lib policy). Debt still open: metric limits, which wave 2+ reach by splitting the monolith.",
+  "description": "Policy for the rsnapshot scripts, applied as a ratchet. Wave 1: every construct ban is now on, including system_exec and backtick, because process execution lives in lib/Rsnapshot/Command.pm (the one audited module, excluded from the strict lib policy). The script now carries a max_file_lines ceiling of 6000 (it is ~5920 after the POD and logging extraction); lower it after every module that moves out. lib/Rsnapshot/Command.pm is the one audited module that spawns processes.",
   "rules": {
     "string_eval": 1,
     "symbolic_ref": 1,
@@ -18,7 +18,7 @@
     "max_sub_lines": 0,
     "max_complexity": 0,
     "max_nesting": 0,
-    "max_file_lines": 0,
+    "max_file_lines": 6000,
     "forbid_modules": ["LWP", "HTTP::Tiny", "Net::*", "DBI"],
     "allow_system_in": ["lib/Rsnapshot/Command.pm", "t/", "dev/"],
     "exclude_paths": [

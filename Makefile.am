@@ -6,17 +6,17 @@ doc: man html
 	@touch doc
 
 man: $(man_MANS)
-rsnapshot.1 : rsnapshot
+rsnapshot.1 : docs/rsnapshot.pod
 	@# perl 5.8 for this
-	pod2man -c 'rsnapshot-tools' -n 'rsnapshot' -r 'rsnapshot-tools' rsnapshot > rsnapshot.1
+	pod2man -c 'rsnapshot-tools' -n 'rsnapshot' -r 'rsnapshot-tools' docs/rsnapshot.pod > rsnapshot.1
 
 rsnapshot-diff.1 : rsnapshot-diff
 	@# perl 5.8 for this
 	pod2man -c 'rsnapshot-tools' -n 'rsnapshot-diff' -r 'rsnapshot-tools' rsnapshot-diff > rsnapshot-diff.1
 
 html: rsnapshot.html
-rsnapshot.html: rsnapshot
-	pod2html rsnapshot | grep -v 'link rev' > rsnapshot.html
+rsnapshot.html: docs/rsnapshot.pod
+	pod2html docs/rsnapshot.pod | grep -v 'link rev' > rsnapshot.html
 	rm -f pod2htmd.*
 	rm -f pod2htmi.*
 
