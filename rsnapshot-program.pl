@@ -3119,196 +3119,163 @@ sub rotate_lowest_snapshots {
 		bail();
 	}
  
-	# remove oldest directory
-	if ((-d "$config_vars{'snapshot_root'}/$interval.$interval_max") && ($interval_max > 0)) {
+	_rotate_lowest_oldest( $interval, $interval_max );
 
-		# if use_lazy_deletes is set move the oldest directory to _delete.$$
-		if (1 == $use_lazy_deletes) {
-			print_cmd(
-				"mv",
-				"$config_vars{'snapshot_root'}/$interval.$interval_max/",
-				"$config_vars{'snapshot_root'}/_delete.$$/"
-			);
+	_rotate_lowest_middle( $interval, $interval_max );
 
-			if (0 == $test) {
-				my $result = safe_rename("$config_vars{'snapshot_root'}/$interval.$interval_max",
-					"$config_vars{'snapshot_root'}/_delete.$$");
-				if (0 == $result) {
-					my $errstr = '';
-					$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\", \"";
-					$errstr .= "$config_vars{'snapshot_root'}/_delete.$$/\")";
-					bail($errstr);
-				}
-			}
+	_rotate_lowest_zero_one( $interval, $interval_max );
 
-		}
+	return;
+}
 
-		# otherwise the default is to delete the oldest directory for this interval
-		else {
-			display_rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
 
-			if (0 == $test) {
-				my $result = rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
-				if (0 == $result) {
-					bail("Error! rm_rf(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\")\n");
-				}
-			}
-		}
-	}
+# .0 and .1 rotate differently when sync_first and/or link_dest are enabled
+sub _rotate_lowest_zero_one {
+	my ( $interval, $interval_max ) = @_;
 
-	# rotate the middle ones
-	if ($interval_max > 0) {
-
-		# Have we rotated a directory for this interval?
-		my $dir_rotated = 0;
-		for (my $i = ($interval_max - 1); $i > 0; $i--) {
-			if (-d "$config_vars{'snapshot_root'}/$interval.$i") {
-				print_cmd(
-					"mv",
-					"$config_vars{'snapshot_root'}/$interval.$i/ ",
-					"$config_vars{'snapshot_root'}/$interval." . ($i + 1) . "/"
-				);
-
-				if (0 == $test) {
-					my $result = safe_rename(
-						"$config_vars{'snapshot_root'}/$interval.$i",
-						("$config_vars{'snapshot_root'}/$interval." . ($i + 1))
-					);
-					if (0 == $result) {
-						my $errstr = '';
-						$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$i/\", \"";
-						$errstr .= "$config_vars{'snapshot_root'}/$interval." . ($i + 1) . '/' . "\")";
-						bail($errstr);
-					}
-				}
-				$dir_rotated = 1;
-			}
-			elsif ($dir_rotated) {
-
-				# We have rotated a directory for this interval, but $i
-				# does not exist - that probably means a hole.
-				print_msg("Note: $config_vars{'snapshot_root'}/$interval.$i missing, cannot rotate it", 4);
-			}
-		}
-	}
-
-	# .0 and .1 require more attention, especially now with link_dest and sync_first
-
-	# sync_first enabled
 	if ($config_vars{'sync_first'}) {
-
-		# we move .0 to .1 no matter what (assuming it exists)
-
-		if (-d "$config_vars{'snapshot_root'}/$interval.0/") {
-			print_cmd(
-				"mv",
-				"$config_vars{'snapshot_root'}/$interval.0/",
-				"$config_vars{'snapshot_root'}/$interval.1/"
-			);
-
-			if (0 == $test) {
-				my $result = safe_rename("$config_vars{'snapshot_root'}/$interval.0",
-					"$config_vars{'snapshot_root'}/$interval.1");
-				if (0 == $result) {
-					my $errstr = '';
-					$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.0/\", \"";
-					$errstr .= "$config_vars{'snapshot_root'}/$interval.1/\")";
-					bail($errstr);
-				}
-			}
-		}
-
-		# if we're using rsync --link-dest, we need to mv sync to .0 now
-		if (1 == $link_dest) {
-
-			# mv sync .0
-
-			if (-d "$config_vars{'snapshot_root'}/.sync") {
-				print_cmd(
-					"mv",
-					"$config_vars{'snapshot_root'}/.sync/",
-					"$config_vars{'snapshot_root'}/$interval.0/"
-				);
-
-				if (0 == $test) {
-					my $result =
-					  safe_rename("$config_vars{'snapshot_root'}/.sync", "$config_vars{'snapshot_root'}/$interval.0");
-					if (0 == $result) {
-						my $errstr = '';
-						$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/.sync/\", \"";
-						$errstr .= "$config_vars{'snapshot_root'}/$interval.0/\")";
-						bail($errstr);
-					}
-				}
-			}
-
-		}
-
-		# otherwise, we hard link (except for directories, symlinks, and special files) sync to .0
-		else {
-
-			# cp -al .sync .0
-
-			if (-d "$config_vars{'snapshot_root'}/.sync/") {
-				display_cp_al("$config_vars{'snapshot_root'}/.sync/", "$config_vars{'snapshot_root'}/$interval.0/");
-				if (0 == $test) {
-					$result = cp_al("$config_vars{'snapshot_root'}/.sync", "$config_vars{'snapshot_root'}/$interval.0");
-					if (!$result) {
-						bail(
-							"Error! cp_al(\"$config_vars{'snapshot_root'}/.sync\", \"$config_vars{'snapshot_root'}/$interval.0\")"
-						);
-					}
-				}
-			}
-		}
-
-		# sync_first disabled (make sure we have a .0 directory and someplace to put it)
+		_rotate_lowest_sync_first($interval);
 	}
 	elsif ((-d "$config_vars{'snapshot_root'}/$interval.0") && ($interval_max > 0)) {
-
-		# if we're using rsync --link-dest, we need to mv .0 to .1 now
-		if (1 == $link_dest) {
-
-			# move .0 to .1
-
-			if (-d "$config_vars{'snapshot_root'}/$interval.0/") {
-				print_cmd(
-					"mv $config_vars{'snapshot_root'}/$interval.0/ $config_vars{'snapshot_root'}/$interval.1/");
-
-				if (0 == $test) {
-					my $result = safe_rename("$config_vars{'snapshot_root'}/$interval.0",
-						"$config_vars{'snapshot_root'}/$interval.1");
-					if (0 == $result) {
-						my $errstr = '';
-						$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.0/\", ";
-						$errstr .= "\"$config_vars{'snapshot_root'}/$interval.1/\")";
-						bail($errstr);
-					}
-				}
-			}
-
-		}
-
-		# otherwise, we hard link (except for directories, symlinks, and special files) .0 over to .1
-		else {
-
-			# call generic cp_al() subroutine
-			if (-d "$config_vars{'snapshot_root'}/$interval.0/") {
-				display_cp_al("$config_vars{'snapshot_root'}/$interval.0",
-					"$config_vars{'snapshot_root'}/$interval.1");
-				if (0 == $test) {
-					$result =
-					  cp_al("$config_vars{'snapshot_root'}/$interval.0/", "$config_vars{'snapshot_root'}/$interval.1/");
-					if (!$result) {
-						my $errstr = '';
-						$errstr .= "Error! cp_al(\"$config_vars{'snapshot_root'}/$interval.0/\", ";
-						$errstr .= "\"$config_vars{'snapshot_root'}/$interval.1/\")";
-						bail($errstr);
-					}
-				}
-			}
-		}
+		_rotate_lowest_no_sync( $interval, $interval_max );
 	}
+
+	return;
+}
+
+
+# sync_first is enabled: .0 moves to .1, then .sync becomes the new .0
+sub _rotate_lowest_sync_first {
+	my ($interval) = @_;
+
+	my $result = undef;
+
+			if ($config_vars{'sync_first'}) {
+
+				# we move .0 to .1 no matter what (assuming it exists)
+
+				if (-d "$config_vars{'snapshot_root'}/$interval.0/") {
+					print_cmd(
+						"mv",
+						"$config_vars{'snapshot_root'}/$interval.0/",
+						"$config_vars{'snapshot_root'}/$interval.1/"
+					);
+
+					if (0 == $test) {
+						my $result = safe_rename("$config_vars{'snapshot_root'}/$interval.0",
+							"$config_vars{'snapshot_root'}/$interval.1");
+						if (0 == $result) {
+							my $errstr = '';
+							$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.0/\", \"";
+							$errstr .= "$config_vars{'snapshot_root'}/$interval.1/\")";
+							bail($errstr);
+						}
+					}
+				}
+
+				# if we're using rsync --link-dest, we need to mv sync to .0 now
+				if (1 == $link_dest) {
+
+					# mv sync .0
+
+					if (-d "$config_vars{'snapshot_root'}/.sync") {
+						print_cmd(
+							"mv",
+							"$config_vars{'snapshot_root'}/.sync/",
+							"$config_vars{'snapshot_root'}/$interval.0/"
+						);
+
+						if (0 == $test) {
+							my $result =
+							  safe_rename("$config_vars{'snapshot_root'}/.sync", "$config_vars{'snapshot_root'}/$interval.0");
+							if (0 == $result) {
+								my $errstr = '';
+								$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/.sync/\", \"";
+								$errstr .= "$config_vars{'snapshot_root'}/$interval.0/\")";
+								bail($errstr);
+							}
+						}
+					}
+
+				}
+
+				# otherwise, we hard link (except for directories, symlinks, and special files) sync to .0
+				else {
+
+					# cp -al .sync .0
+
+					if (-d "$config_vars{'snapshot_root'}/.sync/") {
+						display_cp_al("$config_vars{'snapshot_root'}/.sync/", "$config_vars{'snapshot_root'}/$interval.0/");
+						if (0 == $test) {
+							$result = cp_al("$config_vars{'snapshot_root'}/.sync", "$config_vars{'snapshot_root'}/$interval.0");
+							if (!$result) {
+								bail(
+									"Error! cp_al(\"$config_vars{'snapshot_root'}/.sync\", \"$config_vars{'snapshot_root'}/$interval.0\")"
+								);
+							}
+						}
+					}
+				}
+
+				# sync_first disabled (make sure we have a .0 directory and someplace to put it)
+			}
+
+	return;
+}
+
+# sync_first is not enabled: .0 moves to .1 with cp_al when link_dest is off
+sub _rotate_lowest_no_sync {
+	my ( $interval, $interval_max ) = @_;
+
+	my $result = undef;
+
+			if ((-d "$config_vars{'snapshot_root'}/$interval.0") && ($interval_max > 0)) {
+
+				# if we're using rsync --link-dest, we need to mv .0 to .1 now
+				if (1 == $link_dest) {
+
+					# move .0 to .1
+
+					if (-d "$config_vars{'snapshot_root'}/$interval.0/") {
+						print_cmd(
+							"mv $config_vars{'snapshot_root'}/$interval.0/ $config_vars{'snapshot_root'}/$interval.1/");
+
+						if (0 == $test) {
+							my $result = safe_rename("$config_vars{'snapshot_root'}/$interval.0",
+								"$config_vars{'snapshot_root'}/$interval.1");
+							if (0 == $result) {
+								my $errstr = '';
+								$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.0/\", ";
+								$errstr .= "\"$config_vars{'snapshot_root'}/$interval.1/\")";
+								bail($errstr);
+							}
+						}
+					}
+
+				}
+
+				# otherwise, we hard link (except for directories, symlinks, and special files) .0 over to .1
+				else {
+
+					# call generic cp_al() subroutine
+					if (-d "$config_vars{'snapshot_root'}/$interval.0/") {
+						display_cp_al("$config_vars{'snapshot_root'}/$interval.0",
+							"$config_vars{'snapshot_root'}/$interval.1");
+						if (0 == $test) {
+							$result =
+							  cp_al("$config_vars{'snapshot_root'}/$interval.0/", "$config_vars{'snapshot_root'}/$interval.1/");
+							if (!$result) {
+								my $errstr = '';
+								$errstr .= "Error! cp_al(\"$config_vars{'snapshot_root'}/$interval.0/\", ";
+								$errstr .= "\"$config_vars{'snapshot_root'}/$interval.1/\")";
+								bail($errstr);
+							}
+						}
+					}
+				}
+			}
+
+	return;
 }
 
 # accepts interval, backup_point_ref, ssh_rsync_args_ref
@@ -4559,6 +4526,93 @@ sub touch_interval_dir {
 # the previous interval's highest numbered dir to this interval's .0,
 #
 # does not return a value, it bails instantly if there's a problem
+
+# moves the oldest snapshot to _delete.$$ (lazy deletes) or removes it
+sub _rotate_lowest_oldest {
+	my ( $interval, $interval_max ) = @_;
+
+		# remove oldest directory
+		if ((-d "$config_vars{'snapshot_root'}/$interval.$interval_max") && ($interval_max > 0)) {
+
+			# if use_lazy_deletes is set move the oldest directory to _delete.$$
+			if (1 == $use_lazy_deletes) {
+				print_cmd(
+					"mv",
+					"$config_vars{'snapshot_root'}/$interval.$interval_max/",
+					"$config_vars{'snapshot_root'}/_delete.$$/"
+				);
+
+				if (0 == $test) {
+					my $result = safe_rename("$config_vars{'snapshot_root'}/$interval.$interval_max",
+						"$config_vars{'snapshot_root'}/_delete.$$");
+					if (0 == $result) {
+						my $errstr = '';
+						$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\", \"";
+						$errstr .= "$config_vars{'snapshot_root'}/_delete.$$/\")";
+						bail($errstr);
+					}
+				}
+
+			}
+
+			# otherwise the default is to delete the oldest directory for this interval
+			else {
+				display_rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
+
+				if (0 == $test) {
+					my $result = rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
+					if (0 == $result) {
+						bail("Error! rm_rf(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\")\n");
+					}
+				}
+			}
+		}
+
+	return;
+}
+
+# shifts $interval.N to $interval.(N+1) for the middle of the range
+sub _rotate_lowest_middle {
+	my ( $interval, $interval_max ) = @_;
+
+		# rotate the middle ones
+		if ($interval_max > 0) {
+
+			# Have we rotated a directory for this interval?
+			my $dir_rotated = 0;
+			for (my $i = ($interval_max - 1); $i > 0; $i--) {
+				if (-d "$config_vars{'snapshot_root'}/$interval.$i") {
+					print_cmd(
+						"mv",
+						"$config_vars{'snapshot_root'}/$interval.$i/ ",
+						"$config_vars{'snapshot_root'}/$interval." . ($i + 1) . "/"
+					);
+
+					if (0 == $test) {
+						my $result = safe_rename(
+							"$config_vars{'snapshot_root'}/$interval.$i",
+							("$config_vars{'snapshot_root'}/$interval." . ($i + 1))
+						);
+						if (0 == $result) {
+							my $errstr = '';
+							$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$i/\", \"";
+							$errstr .= "$config_vars{'snapshot_root'}/$interval." . ($i + 1) . '/' . "\")";
+							bail($errstr);
+						}
+					}
+					$dir_rotated = 1;
+				}
+				elsif ($dir_rotated) {
+
+					# We have rotated a directory for this interval, but $i
+					# does not exist - that probably means a hole.
+					print_msg("Note: $config_vars{'snapshot_root'}/$interval.$i missing, cannot rotate it", 4);
+				}
+			}
+		}
+
+	return;
+}
 sub rotate_higher_interval {
 	my $id_ref = shift(@_);
 
