@@ -5260,7 +5260,6 @@ sub cmd_rm_rf {
 # that's why the print_* subroutines aren't used here.
 #
 sub show_disk_usage {
-	my @du_dirs   = ();
 	my $cmd_du    = 'du';
 	my $du_args   = $default_du_args;
 	my $dest_path = '';
@@ -5303,69 +5302,96 @@ sub show_disk_usage {
 		}
 	}
 
-	# find the directories to look through, in order
-	# only add them to the list if we have read permissions
-	if (-r "$config_vars{'snapshot_root'}/") {
+	my @du_dirs = _du_collect_dirs($dest_path);
 
-		# if we have a .sync directory, that will have the most recent files, and should be first
-		if (-d "$config_vars{'snapshot_root'}/.sync") {
-			if (-r "$config_vars{'snapshot_root'}/.sync") {
-				push(@du_dirs, "$config_vars{'snapshot_root'}/.sync");
-			}
-		}
-
-		# loop through the intervals, most recent to oldest
-		foreach my $interval_ref (@intervals) {
-			my $interval         = $$interval_ref{'interval'};
-			my $max_interval_num = $$interval_ref{'number'};
-
-			for (my $i = 0; $i < $max_interval_num; $i++) {
-				if (-r "$config_vars{'snapshot_root'}/$interval.$i/$dest_path") {
-					push(@du_dirs, "$config_vars{'snapshot_root'}/$interval.$i/$dest_path");
-				}
-			}
-		}
-	}
-
-	# if we can see any of the intervals, find out how much space they're taking up
-	# most likely we can either see all of them or none at all
-	if (scalar(@du_dirs) > 0) {
-		my @cmd_stack = ($cmd_du, split_long_args_with_quotes('du_args', $du_args), @du_dirs);
-		if (defined($verbose) && ($verbose >= 3)) {
-			print wrap_cmd(join(' ', @cmd_stack)), "\n\n";
-		}
-
-		if (0 == $test) {
-			$retval = _run_cmd_stack( \@cmd_stack );
-			if (0 == $retval) {
-
-				# exit showing success
-				exit(0);
-			}
-			else {
-
-				# exit showing error
-				print STDERR "Error while calling $cmd_du.\n";
-				print STDERR "Please make sure this version of du supports the \"$du_args\" flags.\n";
-				print STDERR "GNU du is recommended.\n";
-				exit(1);
-			}
-		}
-		else {
-
-			# test was successful
-			exit(0);
-		}
-	}
-	else {
-		print STDERR ("No files or directories found\n");
-		exit(1);
-	}
+	_du_run( $cmd_du, $du_args, \@du_dirs );
 
 	# shouldn't happen
 	exit(1);
 }
 
+
+# intervals (and .sync) that contain $dest_path, newest first
+sub _du_collect_dirs {
+	my ($dest_path) = @_;
+
+	my $root = $config_vars{'snapshot_root'};
+	return () unless -r "$root/";
+
+	my @du_dirs;
+
+	# a .sync directory holds the most recent files, so it comes first
+	push( @du_dirs, "$root/.sync" ) if -d "$root/.sync" && -r "$root/.sync";
+
+	# then the intervals, most recent first
+	for my $interval_ref (@intervals) {
+		push( @du_dirs, _du_interval_dirs( $interval_ref, $dest_path ) );
+	}
+
+	return @du_dirs;
+}
+
+# every readable snapshot directory of one interval for $dest_path
+sub _du_interval_dirs {
+	my ( $interval_ref, $dest_path ) = @_;
+
+	my $interval = $$interval_ref{'interval'};
+	my $max      = $$interval_ref{'number'};
+	my $root     = $config_vars{'snapshot_root'};
+
+	my @dirs;
+	for ( my $i = 0; $i < $max; $i++ ) {
+		my $dir = "$root/$interval.$i/$dest_path";
+		push( @dirs, $dir ) if -r $dir;
+	}
+
+	return @dirs;
+}
+
+# runs du over the collected directories and reports
+sub _du_run {
+	my ( $cmd_du, $du_args, $dirs_ref ) = @_;
+
+	my @du_dirs = @$dirs_ref;
+	my $retval;
+
+		# if we can see any of the intervals, find out how much space they're taking up
+		# most likely we can either see all of them or none at all
+		if (scalar(@du_dirs) > 0) {
+			my @cmd_stack = ($cmd_du, split_long_args_with_quotes('du_args', $du_args), @du_dirs);
+			if (defined($verbose) && ($verbose >= 3)) {
+				print wrap_cmd(join(' ', @cmd_stack)), "\n\n";
+			}
+
+			if (0 == $test) {
+				$retval = _run_cmd_stack( \@cmd_stack );
+				if (0 == $retval) {
+
+					# exit showing success
+					exit(0);
+				}
+				else {
+
+					# exit showing error
+					print STDERR "Error while calling $cmd_du.\n";
+					print STDERR "Please make sure this version of du supports the \"$du_args\" flags.\n";
+					print STDERR "GNU du is recommended.\n";
+					exit(1);
+				}
+			}
+			else {
+
+				# test was successful
+				exit(0);
+			}
+		}
+		else {
+			print STDERR ("No files or directories found\n");
+			exit(1);
+		}
+
+	return;
+}
 # accept two args from $ARGV[1] and [2], like "beta.0" "beta.1" etc.
 # stick the full snapshot_root path on the beginning, and call rsnapshot-diff with these args
 # NOTE: since this is a read-only operation, we're not concerned with directory traversals and relative paths
@@ -5398,76 +5424,14 @@ sub show_rsnapshot_diff {
 		exit(1);
 	}
 
-	# make this automatically pick the two lowest intervals (or .sync dir) for comparison, as the default
-	# we actually want to specify the older directory first, since rsnapshot-diff will flip them around
-	# anyway based on mod times. doing it this way should make both programs consistent, and cause less
-	# surprises.
-	if (!defined($ARGV[1]) && !defined($ARGV[2])) {
-
-		# sync_first is enabled, and .sync exists
-		if ($config_vars{'sync_first'} && (-d "$config_vars{'snapshot_root'}/.sync/")) {
-
-			# interval.0
-			if (-d ("$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".0")) {
-				$cmd_args[0] = "$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".0";
-			}
-
-			# .sync
-			$cmd_args[1] = "$config_vars{'snapshot_root'}/.sync";
-
-		}
-
-		# sync_first is not enabled, or .sync doesn't exist
-		else {
-
-			# interval.1
-			if (-d ("$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".1")) {
-				$cmd_args[0] = "$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".1";
-			}
-
-			# interval.0
-			if (-d ("$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".0")) {
-				$cmd_args[1] = "$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".0";
-			}
-		}
-
+	if ( defined($ARGV[1]) || defined($ARGV[2]) ) {
+		@cmd_args = _diff_resolve_args();
 	}
-
-	# if we got some command line arguments, loop through twice and figure out what they mean
 	else {
-		$paths_in[0] = $ARGV[1];    # the 1st path is the 2nd cmd line argument
-		$paths_in[1] = $ARGV[2];    # the 2nd path is the 3rd cmd line argument
-
-		for (my $i = 0; $i < 2; $i++) {
-
-			# no interval would start with ../
-			if (Rsnapshot::Path::is_directory_traversal("$paths_in[$i]")) {
-				$cmd_args[$i] = $paths_in[$i];
-
-				# if this directory exists locally, it must be local
-			}
-			elsif (-e "$paths_in[$i]") {
-				$cmd_args[$i] = $paths_in[$i];
-
-				# absolute path
-			}
-			elsif (Rsnapshot::Path::is_valid_local_abs_path("$paths_in[$i]")) {
-				$cmd_args[$i] = $paths_in[$i];
-
-				# we didn't find it locally, but it's in the snapshot root
-			}
-			elsif (-e "$config_vars{'snapshot_root'}/$paths_in[$i]") {
-				$cmd_args[$i] = "$config_vars{'snapshot_root'}/$paths_in[$i]";
-			}
-		}
+		@cmd_args = _diff_default_args();
 	}
 
-	# double check to make sure the directories exists (and are directories)
-	if (   (!defined($cmd_args[0]) or (!defined($cmd_args[1])))
-		or ((!-d "$cmd_args[0]") or (!-d "$cmd_args[1]"))) {
-		print STDERR "ERROR: Arguments must be valid backup levels or directories\n";
-		exit(1);
-	}
+	_diff_check_args( \@cmd_args );
 
 	# remove trailing slashes from directories
 	$cmd_args[0] = Rsnapshot::Path::remove_trailing_slash($cmd_args[0]);
@@ -5532,6 +5496,64 @@ sub show_rsnapshot_diff {
 #
 # If anyone knows of a better way (that doesn't add dependencies) i'd love to hear it!
 #
+
+# default comparison: the two most recent levels (or .sync when sync_first is on)
+sub _diff_default_args {
+	my @cmd_args;
+	my $root     = $config_vars{'snapshot_root'};
+	my $interval = $intervals[0]->{'interval'};
+
+	if ( $config_vars{'sync_first'} && -d "$root/.sync/" ) {
+		$cmd_args[0] = "$root/$interval.0" if -d "$root/$interval.0";
+		$cmd_args[1] = "$root/.sync";
+		return @cmd_args;
+	}
+
+	$cmd_args[0] = "$root/$interval.1" if -d "$root/$interval.1";
+	$cmd_args[1] = "$root/$interval.0" if -d "$root/$interval.0";
+
+	return @cmd_args;
+}
+
+# resolves the two paths given on the command line: a path that exists locally
+# is used as is, otherwise it is looked up under snapshot_root
+sub _diff_resolve_args {
+	my @cmd_args;
+	my @paths_in = ( $ARGV[1], $ARGV[2] );
+	my $root     = $config_vars{'snapshot_root'};
+
+	for my $i ( 0 .. 1 ) {
+		my $path = $paths_in[$i];
+
+		# no interval would start with ../
+		if (   Rsnapshot::Path::is_directory_traversal("$path")
+			|| -e "$path"
+			|| Rsnapshot::Path::is_valid_local_abs_path("$path") )
+		{
+			$cmd_args[$i] = $path;
+		}
+		elsif ( -e "$root/$path" ) {
+			$cmd_args[$i] = "$root/$path";
+		}
+	}
+
+	return @cmd_args;
+}
+
+# both arguments must exist and be directories
+sub _diff_check_args {
+	my ($args) = @_;
+
+	my ( $first, $second ) = @$args;
+
+	if ( !defined($first) || !defined($second) || !-d $first || !-d $second ) {
+		print STDERR "ERROR: Arguments must be valid backup levels or directories\n";
+		exit(1);
+	}
+
+	return;
+}
+
 sub sync_if_different {
 	my $src    = shift(@_);
 	my $dest   = shift(@_);
@@ -5771,213 +5793,117 @@ sub _cp_node_special {
 	return;
 }
 
+# deletes entries from $dest that are not in $src (and replaces mismatched
+# types), then recurses into directories that exist in both
 sub sync_rm_dest {
 	my $src    = shift(@_);
 	my $dest   = shift(@_);
 	my $dh     = undef;
 	my $result = 0;
+	my $retval = 1;           # return code for this subroutine
 
 	# make sure we were passed two arguments
-	if (!defined($src))  { return (0); }
-	if (!defined($dest)) { return (0); }
+	if ( !defined($src) )  { return (0); }
+	if ( !defined($dest) ) { return (0); }
 
-	# make sure we have a source directory
-	if (!-d "$src") {
+	if ( !-d "$src" ) {
 		print_err("sync_rm_dest() needs a valid source directory as its first argument", 2);
 		return (0);
 	}
 
-	# make sure we have a destination directory
-	if (!-d "$dest") {
+	if ( !-d "$dest" ) {
 		print_err("sync_rm_dest() needs a valid destination directory as its second argument", 2);
 		return (0);
 	}
 
-	# strip trailing slashes off the directories,
-	# since we'll add them back on later
+	# strip trailing slashes off the directories, since we'll add them back on later
 	$src  = Rsnapshot::Path::remove_trailing_slash($src);
 	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
 
-	# delete anything from dest that isn't found in src
 	$dh = new DirHandle("$dest");
-	if (defined($dh)) {
-		my @nodes = $dh->read();
-
-		# loop through all nodes in this dir
-		foreach my $node (@nodes) {
-
-			# skip '.' and '..'
-			next if ($node =~ m/^\.\.?$/o);
-
-			# if this node isn't present in src, delete it
-			if (!-e "$src/$node") {
-
-				# file or symlink
-				if ((-l "$dest/$node") or (!-d "$dest/$node")) {
-					$result = unlink("$dest/$node");
-					if (0 == $result) {
-						print_err("Warning! Could not delete \"$dest/$node\"", 2);
-						next;
-					}
-
-				}
-
-				# directory
-				else {
-					$result = rm_rf("$dest/$node");
-					if (0 == $result) {
-						print_err("Warning! Could not delete \"$dest/$node\"", 2);
-					}
-				}
-				next;
-			}
-
-			# ok, this also exists in src...
-			# theoretically, sync_cp_src_dest() should have caught this already, but better safe than sorry
-			# also, symlinks can pretend to be directories, so we have to check for those too
-
-			# if src is a file but dest is a directory, we need to recursively remove the dest dir
-			if ((-l "$src/$node") or (!-d "$src/$node")) {
-				if (-d "$dest/$node") {
-					$result = rm_rf("$dest/$node");
-					if (0 == $result) {
-						print_err("Warning! Could not delete \"$dest/$node\"", 2);
-					}
-				}
-
-				# otherwise, if src is a directory, but dest is a file, remove the file in dest
-			}
-			elsif (-d "$src/$node") {
-				if ((-l "$dest/$node") or (!-d "$dest/$node")) {
-					$result = unlink("$dest/$node");
-					if (0 == $result) {
-						print_err("Warning! Could not delete \"$dest/$node\"", 2);
-						next;
-					}
-				}
-			}
-
-			# if it's a directory in src, let's recurse into it and compare files there
-			if (-d "$src/$node") {
-				$result = sync_rm_dest("$src/$node", "$dest/$node");
-				if (!$result) {
-					print_err("Warning! Recursion error in sync_rm_dest(\"$src/$node\", \"$dest/$node\")", 2);
-				}
-			}
+	if ( defined($dh) ) {
+		for my $node ( $dh->read() ) {
+			next if ( $node =~ m/^\.\.?$/o );
+			_sync_rm_node( $src, $dest, $node );
 		}
+		$dh->close();
 	}
 
-	# close open dir handle
-	if (defined($dh)) { $dh->close(); }
-	undef($dh);
-
-	return (1);
-
+	return ($retval);
 }
 
-# accepts src, dest
-# "copies" a symlink from src by recreating it in dest
-# returns 1 on success, 0 on failure
-sub copy_symlink {
-	my $src    = shift(@_);
-	my $dest   = shift(@_);
-	my $st     = undef;
-	my $result = undef;
+# one entry of sync_rm_dest: delete it, fix its type, or recurse
+sub _sync_rm_node {
+	my ( $src, $dest, $node ) = @_;
 
-	my $link_deref_path = undef;
-
-	# make sure it's actually a symlink
-	if (!-l "$src") {
-		print_err("Warning! \"$src\" not a symlink in copy_symlink()", 2);
-		return (0);
+	# not in src at all: delete it
+	if ( !-e "$src/$node" ) {
+		_rm_dest_entry( $dest, $node );
+		return;
 	}
 
-	# make sure we aren't clobbering the destination
-	if (-e "$dest") {
-		print_err("Warning! \"$dest\" exists!", 2);
-		return (0);
-	}
-
-	# LSTAT
-	$st = lstat("$src");
-	if (!defined($st)) {
-		print_err("Warning! lstat(\"$src\") failed", 2);
-		return (0);
-	}
-
-	# CREATE THE SYMLINK
-	# This is done in two steps:
-	# Reading/dereferencing the link, and creating a new one
-	#
-	# Why not just hard link the symlink?
-	# see http://www.rsnapshot.org/security/2005/001.html
-	# and also msgid <5036B23B.3000606@scubaninja.com> on
-	# rsnapshot-discuss, on 2012-08-23
-	#
-	# Step 1: READ THE LINK
-	if (($verbose > 4) or ($loglevel > 4)) {
-		my $cmd_string = "readlink(\"$src\")\n";
-
-		if ($verbose > 4) {
-			print_cmd($cmd_string);
-		}
-		elsif ($loglevel > 4) {
-			log_msg($cmd_string, 4);
-		}
-	}
-	$link_deref_path = readlink("$src");
-	if (!defined($link_deref_path)) {
-		print_err("Warning! Could not readlink(\"$src\")", 2);
-		return (0);
-	}
-	#
-	# Step 2: RECREATE THE LINK
-	if (($verbose > 4) or ($loglevel > 4)) {
-		my $cmd_string = "symlink(\"$link_deref_path\", \"$dest\")\n";
-
-		if ($verbose > 4) {
-			print_cmd($cmd_string);
-		}
-		elsif ($loglevel > 4) {
-			log_msg($cmd_string, 4);
-		}
-	}
-	$result = symlink("$link_deref_path", "$dest");
-	if (0 == $result) {
-		print_err("Warning! Could not symlink(\"$link_deref_path\"), \"$dest\")", 2);
-		return (0);
-	}
-
-	# CHOWN DEST (if root)
-	if (0 == $<) {
-
-		# make sure the symlink even exists
-		if (-e "$dest") {
-
-			# print and/or log this if necessary
-			if (($verbose > 4) or ($loglevel > 4)) {
-				my $cmd_string = "safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");";
-
-				if ($verbose > 4) {
-					print_cmd($cmd_string);
-				}
-				elsif ($loglevel > 4) {
-					log_msg($cmd_string, 4);
-				}
+	# src is a file (or symlink) but dest is a directory: remove the directory
+	if ( (-l "$src/$node") || (!-d "$src/$node") ) {
+		if ( -d "$dest/$node" ) {
+			if ( 0 == rm_rf("$dest/$node") ) {
+				print_err("Warning! Could not delete \"$dest/$node\"", 2);
 			}
-
-			$result = safe_chown($st->uid, $st->gid, "$dest");
-
-			if (0 == $result) {
-				print_err("Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\")", 2);
-				return (0);
+		}
+	}
+	# src is a directory but dest is a file or symlink: remove the file
+	elsif ( -d "$src/$node" ) {
+		if ( (-l "$dest/$node") || (!-d "$dest/$node") ) {
+			if ( 0 == unlink("$dest/$node") ) {
+				print_err("Warning! Could not delete \"$dest/$node\"", 2);
+				return;
 			}
 		}
 	}
 
-	return (1);
+	# both are directories: recurse and compare what is inside
+	if ( -d "$src/$node" ) {
+		if ( !sync_rm_dest( "$src/$node", "$dest/$node" ) ) {
+			print_err("Warning! Recursion error in sync_rm_dest(\"$src/$node\", \"$dest/$node\")", 2);
+		}
+	}
+
+	return;
 }
 
+# deletes one entry from $dest: unlink a file or symlink, rm_rf a directory
+sub _rm_dest_entry {
+	my ( $dest, $node ) = @_;
+
+	if ( (-l "$dest/$node") || (!-d "$dest/$node") ) {
+		if ( 0 == unlink("$dest/$node") ) {
+			print_err("Warning! Could not delete \"$dest/$node\"", 2);
+		}
+		return;
+	}
+
+	if ( 0 == rm_rf("$dest/$node") ) {
+		print_err("Warning! Could not delete \"$dest/$node\"", 2);
+	}
+
+	return;
+}
+
+sub _chown_dest_if_root {
+	my ( $dest, $st ) = @_;
+
+	# only root may chown, and only an existing path can be chowned
+	return unless 0 == $<;
+	return unless -e "$dest";
+
+	_trace_call( "safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");" );
+
+	if ( 0 == safe_chown( $st->uid, $st->gid, "$dest" ) ) {
+		print_err( "Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\")", 2 );
+		return (0);
+	}
+
+	return;
+}
 # accepts return value from the system() command
 # bitmasks it, and returns the same thing "echo $?" would from the shell
 sub get_retval {
