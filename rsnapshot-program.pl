@@ -2834,152 +2834,141 @@ sub handle_interval {
 	# with the new scheme, but I'm pretty sure that you'll catch up
 	# eventually and not hopelessly wedge the machine -- DRC
 
-	# handle toggling between sync_first being enabled and disabled
-
-	# link_dest is enabled
-	if (1 == $link_dest) {
-
-		# sync_first is enabled
-		if ($config_vars{'sync_first'}) {
-
-			# create the sync root if it doesn't exist (and we need it right now)
-			if ($cmd eq 'sync') {
-
-				# don't create the .sync directory, it gets created later on
-			}
-
-		}
-
-		# sync_first is disabled
-		else {
-
-			# if the sync directory is still here after sync_first is disabled, delete it
-			if (-d "$config_vars{'snapshot_root'}/.sync") {
-
-				display_rm_rf("$config_vars{'snapshot_root'}/.sync/");
-				if (0 == $test) {
-					$result = rm_rf("$config_vars{'snapshot_root'}/.sync/");
-					if (0 == $result) {
-						bail("Error! rm_rf(\"$config_vars{'snapshot_root'}/.sync/\")");
-					}
-				}
-			}
-		}
-
-	}
-
-	# link_dest is disabled
-	else {
-
-		# sync_first is enabled
-		if ($config_vars{'sync_first'}) {
-
-			# create the sync root if it doesn't exist
-			if (!-d "$config_vars{'snapshot_root'}/.sync") {
-
-				# If .sync does not exist but lowest.0 does, then copy that.
-
-				# call generic cp_al() subroutine
-				my $interval_0 = "$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".0";
-				my $sync_dir   = "$config_vars{'snapshot_root'}/.sync";
-
-				if (-d $interval_0) {
-					display_cp_al("$interval_0", "$sync_dir");
-					if (0 == $test) {
-						$result = cp_al("$interval_0", "$sync_dir");
-						if (!$result) {
-							bail("Error! cp_al(\"$interval_0\", \"$sync_dir\")");
-						}
-					}
-				}
-			}
-
-		}
-
-		# sync_first is disabled
-		else {
-
-			# if the sync directory still exists, delete it
-			if (-d "$config_vars{'snapshot_root'}/.sync") {
-				display_rm_rf("$config_vars{'snapshot_root'}/.sync/");
-				if (0 == $test) {
-					$result = rm_rf("$config_vars{'snapshot_root'}/.sync/");
-					if (0 == $result) {
-						bail("Error! rm_rf(\"$config_vars{'snapshot_root'}/.sync/\")");
-					}
-				}
-			}
-		}
-	}
+	_interval_sync_staging_toggle($cmd);
 
 	#
 	# now that the preliminaries are out of the way, the main backups happen here
 	#
 
-	# backup the lowest interval (or sync content to staging area)
-	# we're not sure yet going in whether we'll be doing an actual backup, or just rotating snapshots for the lowest interval
-	if ((defined($$id_ref{'interval_num'}) && (0 == $$id_ref{'interval_num'})) or ($cmd eq 'sync')) {
+	_interval_run( $cmd, $id_ref );
 
-		# if we're doing a sync, run the pre/post exec scripts, and do the backup
-		if ($cmd eq 'sync') {
-			exec_cmd_preexec();
-			backup_lowest_interval($id_ref);
-			exec_cmd_postexec();
+	_interval_finish_lazy_delete();
 
-		}
 
-		# if we're working on the lowest interval, either run the backup and rotate the snapshots, or just rotate them
-		# (depending on whether sync_first is enabled
-		else {
-			if ($config_vars{'sync_first'}) {
-				rotate_lowest_snapshots($$id_ref{'interval'});
-			}
-			else {
-				exec_cmd_preexec();
-				rotate_lowest_snapshots($$id_ref{'interval'});
-				backup_lowest_interval($id_ref);
-				exec_cmd_postexec();
-			}
-		}
-
-	}
-
-	# just rotate the higher intervals
-	else {
-
-		# this is not the most frequent unit, just rotate
-		rotate_higher_interval($id_ref);
-	}
-
-	# if use_lazy_delete is on, delete the _delete.$$ directory
-	if ($use_lazy_deletes) {
-
-		# Besides the _delete.$$ directory, the lockfile has to be removed as well.
-		# The reason is that the last task to do in this subroutine is to delete the _delete.$$ directory, and it can take quite a while.
-		# we remove the lockfile here since this delete shouldn't block other rsnapshot jobs from running
-		remove_lockfile();
-
-		# Check for the directory. It might not exist, e.g. in case of the 'sync' command.
-		if (-d "$config_vars{'snapshot_root'}/_delete.$$") {
-
-			# start the delete
-			display_rm_rf("$config_vars{'snapshot_root'}/_delete.$$");
-			if (0 == $test) {
-				my $result = rm_rf("$config_vars{'snapshot_root'}/_delete.$$");
-				if (0 == $result) {
-					bail("Error! rm_rf(\"$config_vars{'snapshot_root'}/_delete.$$\")\n");
-				}
-			}
-		}
-		else {
-			# only spit this out if lazy deletes are turned on.
-			# Still need to suppress this if they're turned on but we've
-			# not done enough backups to yet need to delete anything
-			print_msg("No directory to delete: $config_vars{'snapshot_root'}/_delete.$$", 5);
-		}
-	}
 }
 
+
+# keeps the .sync staging directory in step with the sync_first/link_dest settings
+sub _interval_sync_staging_toggle {
+	my ($cmd) = @_;
+
+	# link_dest with sync_first: nothing to prepare
+	if ( $link_dest && $config_vars{'sync_first'} ) {
+		return;
+	}
+
+	# sync_first is off: a left-over .sync directory is removed
+	if ( !$config_vars{'sync_first'} ) {
+		_interval_remove_sync_dir();
+		return;
+	}
+
+	# sync_first on, link_dest off: seed .sync from the lowest interval.0
+	_interval_seed_sync_dir();
+
+	return;
+}
+
+# removes the .sync staging directory if it exists
+sub _interval_remove_sync_dir {
+
+	my $sync_dir = "$config_vars{'snapshot_root'}/.sync";
+	return unless -d $sync_dir;
+
+	display_rm_rf("$sync_dir/");
+	if ( 0 == $test ) {
+		my $result = rm_rf("$sync_dir/");
+		bail("Error! rm_rf(\"$sync_dir/\")") if 0 == $result;
+	}
+
+	return;
+}
+
+# copies lowest.0 to .sync so the first sync_first run has data to work from
+sub _interval_seed_sync_dir {
+
+	my $sync_dir   = "$config_vars{'snapshot_root'}/.sync";
+	my $interval_0 = "$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".0";
+
+	return if -d $sync_dir;
+	return unless -d $interval_0;
+
+	display_cp_al( $interval_0, $sync_dir );
+	if ( 0 == $test ) {
+		my $result = cp_al( $interval_0, $sync_dir );
+		bail("Error! cp_al(\"$interval_0\", \"$sync_dir\")") if !$result;
+	}
+
+	return;
+}
+
+# runs the lowest interval / sync, or just rotates a higher interval
+sub _interval_run {
+	my ( $cmd, $id_ref ) = @_;
+
+		# backup the lowest interval (or sync content to staging area)
+		# we're not sure yet going in whether we'll be doing an actual backup, or just rotating snapshots for the lowest interval
+		if ((defined($$id_ref{'interval_num'}) && (0 == $$id_ref{'interval_num'})) or ($cmd eq 'sync')) {
+
+			# if we're doing a sync, run the pre/post exec scripts, and do the backup
+			if ($cmd eq 'sync') {
+				exec_cmd_preexec();
+				backup_lowest_interval($id_ref);
+				exec_cmd_postexec();
+
+			}
+
+			# if we're working on the lowest interval, either run the backup and rotate the snapshots, or just rotate them
+			# (depending on whether sync_first is enabled
+			else {
+				if ($config_vars{'sync_first'}) {
+					rotate_lowest_snapshots($$id_ref{'interval'});
+				}
+				else {
+					exec_cmd_preexec();
+					rotate_lowest_snapshots($$id_ref{'interval'});
+					backup_lowest_interval($id_ref);
+					exec_cmd_postexec();
+				}
+			}
+
+		}
+
+		# just rotate the higher intervals
+		else {
+
+			# this is not the most frequent unit, just rotate
+			rotate_higher_interval($id_ref);
+		}
+
+	return;
+}
+
+# lazy deletes: remove the lockfile early and then the _delete.$$ directory
+sub _interval_finish_lazy_delete {
+
+	return unless $use_lazy_deletes;
+
+	# remove the lockfile early: deleting the old tree can take a while and
+	# should not block other rsnapshot jobs
+	remove_lockfile();
+
+	my $delete_dir = "$config_vars{'snapshot_root'}/_delete.$$";
+
+	if ( !-d $delete_dir ) {
+		# no _delete directory: normal for the first runs and for 'sync'
+		print_msg("No directory to delete: $delete_dir", 5);
+		return;
+	}
+
+	display_rm_rf($delete_dir);
+	if ( 0 == $test ) {
+		my $result = rm_rf($delete_dir);
+		bail("Error! rm_rf(\"$delete_dir\")\n") if 0 == $result;
+	}
+
+	return;
+}
 # accepts an interval_data_ref
 # acts on the interval defined as $$id_ref{'interval'} (e.g., alpha)
 # this should be the smallest interval (e.g., alpha, not beta)
@@ -4647,114 +4636,149 @@ sub rotate_higher_interval {
 		bail();
 	}
  
-	# ROTATE DIRECTORIES
-	#
-	# delete the oldest one (if we're keeping more than one)
-	if (-d "$config_vars{'snapshot_root'}/$interval.$interval_max") {
+	_rotate_higher_oldest( $interval, $interval_max );
 
-		# if use_lazy_deletes is set move the oldest directory to _delete.$$
-		# otherwise perform the default behavior
-		if (1 == $use_lazy_deletes) {
-			print_cmd(
-				"mv ",
-				"$config_vars{'snapshot_root'}/$interval.$interval_max/ ",
-				"$config_vars{'snapshot_root'}/_delete.$$/"
-			);
+	_rotate_higher_middle( $interval, $interval_max );
 
-			if (0 == $test) {
-				my $result = safe_rename(
-					"$config_vars{'snapshot_root'}/$interval.$interval_max",
-					("$config_vars{'snapshot_root'}/_delete.$$")
-				);
-				if (0 == $result) {
-					my $errstr = '';
-					$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\", \"";
-					$errstr .= "$config_vars{'snapshot_root'}/_delete.$$/\")";
-					bail($errstr);
-				}
-			}
-		}
-		else {
-			display_rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
+	_rotate_higher_pull_up( $interval, $interval_num, $prev_interval, $prev_interval_max );
 
-			if (0 == $test) {
-				my $result = rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
-				if (0 == $result) {
-					bail("Could not rm_rf(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\");");
-				}
-			}
-		}
 
-	}
-	else {
-		print_msg(
-			"$config_vars{'snapshot_root'}/$interval.$interval_max not present (yet), nothing to delete", 4);
-	}
-
-	# rotate the middle ones
-	for (my $i = ($interval_max - 1); $i >= 0; $i--) {
-		if (-d "$config_vars{'snapshot_root'}/$interval.$i") {
-			print_cmd(
-				"mv $config_vars{'snapshot_root'}/$interval.$i/ ",
-				"$config_vars{'snapshot_root'}/$interval." . ($i + 1) . "/"
-			);
-
-			if (0 == $test) {
-				my $result = safe_rename(
-					"$config_vars{'snapshot_root'}/$interval.$i",
-					("$config_vars{'snapshot_root'}/$interval." . ($i + 1))
-				);
-				if (0 == $result) {
-					my $errstr = '';
-					$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$i/\", \"";
-					$errstr .= "$config_vars{'snapshot_root'}/$interval." . ($i + 1) . '/' . "\")";
-					bail($errstr);
-				}
-			}
-		}
-		else {
-			print_msg("$config_vars{'snapshot_root'}/$interval.$i not present (yet), nothing to rotate", 4);
-		}
-	}
-
-	# prev.max and interval.0 require more attention
-	if (-d "$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max") {
-		my $result;
-
-		# if the previous interval has at least 2 snapshots,
-		# or if the previous interval isn't the smallest one,
-		# move the last one up a level
-		if (($prev_interval_max >= 1) or ($interval_num >= 2)) {
-
-			# mv alpha.5 to beta.0 (or whatever intervals we're using)
-			print_cmd("mv $config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max/ ",
-				"$config_vars{'snapshot_root'}/$interval.0/");
-
-			if (0 == $test) {
-				$result = safe_rename("$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max",
-					"$config_vars{'snapshot_root'}/$interval.0");
-				if (0 == $result) {
-					my $errstr = '';
-					$errstr .=
-					  "Error! safe_rename(\"$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max/\", ";
-					$errstr .= "\"$config_vars{'snapshot_root'}/$interval.0/\")";
-					bail($errstr);
-				}
-			}
-		}
-		else {
-			print_err("$prev_interval must be above 1 to keep snapshots at the $interval level", 1);
-			exit(1);
-		}
-	}
-	else {
-		print_msg(
-			"$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max not present (yet), nothing to copy",
-			2
-		);
-	}
 }
 
+
+# moves or deletes the oldest snapshot of a higher interval
+sub _rotate_higher_oldest {
+	my ( $interval, $interval_max ) = @_;
+
+	my $result = undef;
+
+		# ROTATE DIRECTORIES
+		#
+		# delete the oldest one (if we're keeping more than one)
+		if (-d "$config_vars{'snapshot_root'}/$interval.$interval_max") {
+
+			# if use_lazy_deletes is set move the oldest directory to _delete.$$
+			# otherwise perform the default behavior
+			if (1 == $use_lazy_deletes) {
+				print_cmd(
+					"mv ",
+					"$config_vars{'snapshot_root'}/$interval.$interval_max/ ",
+					"$config_vars{'snapshot_root'}/_delete.$$/"
+				);
+
+				if (0 == $test) {
+					my $result = safe_rename(
+						"$config_vars{'snapshot_root'}/$interval.$interval_max",
+						("$config_vars{'snapshot_root'}/_delete.$$")
+					);
+					if (0 == $result) {
+						my $errstr = '';
+						$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\", \"";
+						$errstr .= "$config_vars{'snapshot_root'}/_delete.$$/\")";
+						bail($errstr);
+					}
+				}
+			}
+			else {
+				display_rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
+
+				if (0 == $test) {
+					my $result = rm_rf("$config_vars{'snapshot_root'}/$interval.$interval_max/");
+					if (0 == $result) {
+						bail("Could not rm_rf(\"$config_vars{'snapshot_root'}/$interval.$interval_max/\");");
+					}
+				}
+			}
+
+		}
+		else {
+			print_msg(
+				"$config_vars{'snapshot_root'}/$interval.$interval_max not present (yet), nothing to delete", 4);
+		}
+
+	return;
+}
+
+# shifts .N to .N+1 inside a higher interval
+sub _rotate_higher_middle {
+	my ( $interval, $interval_max ) = @_;
+
+	my $result = undef;
+
+		# rotate the middle ones
+		for (my $i = ($interval_max - 1); $i >= 0; $i--) {
+			if (-d "$config_vars{'snapshot_root'}/$interval.$i") {
+				print_cmd(
+					"mv $config_vars{'snapshot_root'}/$interval.$i/ ",
+					"$config_vars{'snapshot_root'}/$interval." . ($i + 1) . "/"
+				);
+
+				if (0 == $test) {
+					my $result = safe_rename(
+						"$config_vars{'snapshot_root'}/$interval.$i",
+						("$config_vars{'snapshot_root'}/$interval." . ($i + 1))
+					);
+					if (0 == $result) {
+						my $errstr = '';
+						$errstr .= "Error! safe_rename(\"$config_vars{'snapshot_root'}/$interval.$i/\", \"";
+						$errstr .= "$config_vars{'snapshot_root'}/$interval." . ($i + 1) . '/' . "\")";
+						bail($errstr);
+					}
+				}
+			}
+			else {
+				print_msg("$config_vars{'snapshot_root'}/$interval.$i not present (yet), nothing to rotate", 4);
+			}
+		}
+
+	return;
+}
+
+# moves prev_interval.max up into interval.0
+sub _rotate_higher_pull_up {
+	my ( $interval, $interval_num, $prev_interval, $prev_interval_max ) = @_;
+
+	my $result = undef;
+
+		# prev.max and interval.0 require more attention
+		if (-d "$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max") {
+			my $result;
+
+			# if the previous interval has at least 2 snapshots,
+			# or if the previous interval isn't the smallest one,
+			# move the last one up a level
+			if (($prev_interval_max >= 1) or ($interval_num >= 2)) {
+
+				# mv alpha.5 to beta.0 (or whatever intervals we're using)
+				print_cmd("mv $config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max/ ",
+					"$config_vars{'snapshot_root'}/$interval.0/");
+
+				if (0 == $test) {
+					$result = safe_rename("$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max",
+						"$config_vars{'snapshot_root'}/$interval.0");
+					if (0 == $result) {
+						my $errstr = '';
+						$errstr .=
+						  "Error! safe_rename(\"$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max/\", ";
+						$errstr .= "\"$config_vars{'snapshot_root'}/$interval.0/\")";
+						bail($errstr);
+					}
+				}
+			}
+			else {
+				print_err("$prev_interval must be above 1 to keep snapshots at the $interval level", 1);
+				exit(1);
+			}
+		}
+		else {
+			print_msg(
+				"$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max not present (yet), nothing to copy",
+				2
+			);
+		}
+
+	return;
+}
 # accepts src, dest
 # prints out the cp -al command that would be run, based on config file data
 sub display_cp_al {
