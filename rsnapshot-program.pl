@@ -4846,53 +4846,7 @@ sub native_cp_al {
 		return (0);
 	}
 
-	# MKDIR DEST (AND SET MODE)
-	if (!-d "$dest") {
-
-		# print and/or log this if necessary
-		if (($verbose > 4) or ($loglevel > 4)) {
-			my $cmd_string = "mkdir(\"$dest\", " . Rsnapshot::Path::get_perms($st->mode) . ")";
-
-			if ($verbose > 4) {
-				print_cmd($cmd_string);
-			}
-			elsif ($loglevel > 4) {
-				log_msg($cmd_string, 4);
-			}
-		}
-
-		$result = mkdir("$dest", $st->mode);
-		if (!$result) {
-			print_err("Warning! Could not mkdir(\"$dest\", $st->mode) : $!", 2);
-			return (0);
-		}
-	}
-
-	# CHOWN DEST (if root)
-	if (0 == $<) {
-
-		# make sure destination is not a symlink
-		if (!-l "$dest") {
-
-			# print and/or log this if necessary
-			if (($verbose > 4) or ($loglevel > 4)) {
-				my $cmd_string = "safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\")";
-
-				if ($verbose > 4) {
-					print_cmd($cmd_string);
-				}
-				elsif ($loglevel > 4) {
-					log_msg($cmd_string, 4);
-				}
-			}
-
-			$result = safe_chown($st->uid, $st->gid, "$dest");
-			if (!$result) {
-				print_err("Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");", 2);
-				return (0);
-			}
-		}
-	}
+	return (0) unless _cp_native_prepare_dest( $src, $dest, $st );
 
 	# READ DIR CONTENTS
 	$dh = new DirHandle("$src");
@@ -4912,73 +4866,7 @@ sub native_cp_al {
 				next;
 			}
 
-			# SYMLINK (must be tested for first, because it will also pass the file and dir tests)
-			if (-l "$src/$node") {
-
-				# print and/or log this if necessary
-				if (($verbose > 4) or ($loglevel > 4)) {
-					my $cmd_string = "copy_symlink(\"$src/$node\", \"$dest/$node\")";
-
-					if ($verbose > 4) {
-						print_cmd($cmd_string);
-					}
-					elsif ($loglevel > 4) {
-						log_msg($cmd_string, 4);
-					}
-				}
-
-				$result = copy_symlink("$src/$node", "$dest/$node");
-				if (0 == $result) {
-					print_err("Warning! copy_symlink(\"$src/$node\", \"$dest/$node\")", 2);
-					next;
-				}
-
-				# FILE
-			}
-			elsif (-f "$src/$node") {
-
-				# print and/or log this if necessary
-				if (($verbose > 4) or ($loglevel > 4)) {
-					my $cmd_string = "link(\"$src/$node\", \"$dest/$node\");";
-
-					if ($verbose > 4) {
-						print_cmd($cmd_string);
-					}
-					elsif ($loglevel > 4) {
-						log_msg($cmd_string, 4);
-					}
-				}
-
-				# make a hard link
-				$result = link("$src/$node", "$dest/$node");
-				if (!$result) {
-					print_err("Warning! Could not link(\"$src/$node\", \"$dest/$node\") : $!", 2);
-					next;
-				}
-
-				# DIRECTORY
-			}
-			elsif (-d "$src/$node") {
-
-				# print and/or log this if necessary
-				if (($verbose > 4) or ($loglevel > 4)) {
-					my $cmd_string = "native_cp_al(\"$src/$node\", \"$dest/$node\")";
-
-					if ($verbose > 4) {
-						print_cmd($cmd_string);
-					}
-					elsif ($loglevel > 4) {
-						log_msg($cmd_string, 4);
-					}
-				}
-
-				# call this subroutine recursively, to create the directory
-				$result = native_cp_al("$src/$node", "$dest/$node");
-				if (!$result) {
-					print_err("Warning! Recursion error in native_cp_al(\"$src/$node\", \"$dest/$node\")", 2);
-					next;
-				}
-			}
+			_cp_native_node( $src, $dest, $node );
 
 			## rsync_cleanup_after_native_cp_al() will take care of the files we can't handle here
 			#
@@ -5044,6 +4932,106 @@ sub native_cp_al {
 # sure that nothing goes wrong, since there is not much here that should be left to
 # interpretation.
 #
+
+
+# creates $dest with the mode of $st and chowns it when running as root
+sub _cp_native_prepare_dest {
+	my ( $src, $dest, $st ) = @_;
+
+	my $result = 0;
+
+		# MKDIR DEST (AND SET MODE)
+		if (!-d "$dest") {
+
+			_trace_call("mkdir(\"$dest\", " . Rsnapshot::Path::get_perms($st->mode) . ")");
+
+			$result = mkdir("$dest", $st->mode);
+			if (!$result) {
+				print_err("Warning! Could not mkdir(\"$dest\", $st->mode) : $!", 2);
+				return (0);
+			}
+		}
+
+		# CHOWN DEST (if root)
+		if (0 == $<) {
+
+			# make sure destination is not a symlink
+			if (!-l "$dest") {
+
+				_trace_call("safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\")");
+
+				$result = safe_chown($st->uid, $st->gid, "$dest");
+				if (!$result) {
+					print_err("Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");", 2);
+					return (0);
+				}
+			}
+		}
+
+	return (1);
+}
+# prints and/or logs a cp-al step when the verbosity is high enough
+sub _trace_call {
+	my $cmd_string = shift;
+
+	if ( ($verbose > 4) or ($loglevel > 4) ) {
+		if ($verbose > 4) {
+			print_cmd($cmd_string);
+		}
+		elsif ($loglevel > 4) {
+			log_msg( $cmd_string, 4 );
+		}
+	}
+
+	return;
+}
+
+# one directory entry of native_cp_al: symlink, hard link or recursion
+sub _cp_native_node {
+	my ( $src, $dest, $node ) = @_;
+
+	my $result = undef;
+
+		# SYMLINK (must be tested for first, because it will also pass the file and dir tests)
+		if (-l "$src/$node") {
+
+			_trace_call("copy_symlink(\"$src/$node\", \"$dest/$node\")");
+
+			$result = copy_symlink("$src/$node", "$dest/$node");
+			if (0 == $result) {
+				print_err("Warning! copy_symlink(\"$src/$node\", \"$dest/$node\")", 2);
+				return;
+			}
+
+			# FILE
+		}
+		elsif (-f "$src/$node") {
+
+			_trace_call("link(\"$src/$node\", \"$dest/$node\");");
+
+			# make a hard link
+			$result = link("$src/$node", "$dest/$node");
+			if (!$result) {
+				print_err("Warning! Could not link(\"$src/$node\", \"$dest/$node\") : $!", 2);
+				return;
+			}
+
+			# DIRECTORY
+		}
+		elsif (-d "$src/$node") {
+
+			_trace_call("native_cp_al(\"$src/$node\", \"$dest/$node\")");
+
+			# call this subroutine recursively, to create the directory
+			$result = native_cp_al("$src/$node", "$dest/$node");
+			if (!$result) {
+				print_err("Warning! Recursion error in native_cp_al(\"$src/$node\", \"$dest/$node\")", 2);
+				return;
+			}
+		}
+
+	return;
+}
 sub rsync_cleanup_after_native_cp_al {
 	my $src  = shift(@_);
 	my $dest = shift(@_);
