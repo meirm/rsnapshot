@@ -18,7 +18,7 @@
     "max_sub_lines": 0,
     "max_complexity": 0,
     "max_nesting": 0,
-    "max_file_lines": 6000,
+    "max_file_lines": 4900,
     "forbid_modules": ["LWP", "HTTP::Tiny", "Net::*", "DBI"],
     "allow_system_in": ["lib/Rsnapshot/Command.pm", "t/", "dev/"],
     "exclude_paths": [
