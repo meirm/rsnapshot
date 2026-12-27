@@ -36,6 +36,10 @@ require 5.012000; # first version where POSIX::lchown is documented
 use strict;
 use warnings;
 
+use FindBin ();                          # locate lib/ next to this script
+use lib "$FindBin::RealBin/lib";         # Rsnapshot::* modules, Agentic::* guard rails
+use Rsnapshot::Command;                  # the only place that spawns processes
+
 use DirHandle;                 # DirHandle()
 use Cwd;                       # cwd()
 use Getopt::Std;               # getopts()
@@ -2065,6 +2069,15 @@ sub bail {
 # accepts a string (or an array)
 # prints the string, but separates it across multiple lines with backslashes if necessary
 # also logs the command, but on a single line
+sub _run_cmd_stack {
+	my ($stack, $opts) = @_;
+
+	my @argv = @$stack;
+	my $program = shift(@argv);
+
+	return Rsnapshot::Command::run( $program, \@argv, $opts || {} );
+}
+
 sub print_cmd {
 
 	# take all arguments and make them into one string
@@ -2336,7 +2349,8 @@ sub syslog_msg {
 
 		# log to syslog
 		if (0 == $test) {
-			$result = system($config_vars{'cmd_logger'}, '-p', "$facility.$level", '-t', "rsnapshot[$$]", $msg);
+			$result = Rsnapshot::Command::run( $config_vars{'cmd_logger'},
+				[ '-p', "$facility.$level", '-t', "rsnapshot[$$]", $msg ], {} );
 			if (0 != $result) {
 				print_warn("Could not log to syslog:",                                             2);
 				print_warn("$config_vars{'cmd_logger'} -p $facility.$level -t rsnapshot[$$] $msg", 2);
@@ -4040,8 +4054,7 @@ sub linux_lvm_snapshot_create {
 	if (0 == $test) {
 
 		# silence gratuitous lvcreate output
-		#$result = system(@cmd_stack);
-		$result = system(join " ", @cmd_stack, ">/dev/null");
+		$result = _run_cmd_stack( \@cmd_stack, { stdout_null => 1 } );
 
 		if ($result != 0) {
 			bail("Create LVM snapshot failed: $result");
@@ -4079,8 +4092,7 @@ sub linux_lvm_snapshot_del {
 	if (0 == $test) {
 
 		# silence gratuitous lvremove output
-		#$result = system(@cmd_stack);
-		$result = system(join " ", @cmd_stack, ">/dev/null");
+		$result = _run_cmd_stack( \@cmd_stack, { stdout_null => 1 } );
 
 		if ($result != 0) {
 			bail("Removal of LVM snapshot failed: $result");
@@ -4117,7 +4129,7 @@ sub linux_lvm_mount {
 
 	print_cmd(@cmd_stack);
 	if (0 == $test) {
-		$result = system(@cmd_stack);
+		$result = _run_cmd_stack( \@cmd_stack );
 
 		if ($result != 0) {
 			bail("Mount LVM snapshot failed: $result");
@@ -4142,7 +4154,7 @@ sub linux_lvm_unmount {
 
 	print_cmd(@cmd_stack);
 	if (0 == $test) {
-		$result = system(@cmd_stack);
+		$result = _run_cmd_stack( \@cmd_stack );
 
 		if ($result != 0) {
 			bail("Unmount LVM snapshot failed: $result");
@@ -4337,7 +4349,7 @@ sub exec_backup_script {
 	print_cmd($$bp_ref{'script'});
 
 	if (0 == $test) {
-		$result = system($$bp_ref{'script'});
+		$result = Rsnapshot::Command::shell( $$bp_ref{'script'} );
 		if ($result != 0) {
 
 			# bitmask return value
@@ -4464,7 +4476,7 @@ sub exec_cmd {
 		# run $cmd from $HOME, allows unmounting of the snapshot root by
 		# cmd_postexec config option (se Debian Bug #660372)
 		chdir();
-		$return = system($cmd);
+		$return = Rsnapshot::Command::shell($cmd);
 
 		# return to the directory we were in before executing $cmd
 		chdir($pre_systemcall_cwd);
@@ -4876,7 +4888,7 @@ sub test_cp_al {
 	-d $s || mkdir($s) || return (-1);
 	open(TT1, ">>$s/tt1") || return (-1);
 	close(TT1) || return (-1);
-	$result = system($config_vars{'cmd_cp'}, '-al', "$s", "$d");
+	$result = Rsnapshot::Command::run( $config_vars{'cmd_cp'}, [ '-al', $s, $d ], {} );
 	if ($result != 0) {
 		return (1);
 	}
@@ -4910,7 +4922,7 @@ sub gnu_cp_al {
 	}
 
 	# make the system call to GNU cp
-	$result = system($config_vars{'cmd_cp'}, '-al', "$src", "$dest");
+	$result = Rsnapshot::Command::run( $config_vars{'cmd_cp'}, [ '-al', $src, $dest ], {} );
 	if ($result != 0) {
 		$status = $result >> 8;
 		print_err("$config_vars{'cmd_cp'} -al $src $dest failed (result $result, exit status $status).", 2);
@@ -5226,7 +5238,7 @@ sub rsync_cleanup_after_native_cp_al {
 	print_cmd(@cmd_stack);
 
 	if (0 == $test) {
-		my $result = system(@cmd_stack);
+		my $result = _run_cmd_stack( \@cmd_stack );
 
 		if ($result != 0) {
 
@@ -5329,7 +5341,7 @@ sub cmd_rm_rf {
 	}
 
 	# make the system call to /bin/rm
-	$result = system($config_vars{'cmd_rm'}, '-rf', "$path");
+	$result = Rsnapshot::Command::run( $config_vars{'cmd_rm'}, [ '-rf', $path ], {} );
 	if ($result != 0) {
 		print_err("Warning! $config_vars{'cmd_rm'} failed.", 2);
 		return (0);
@@ -5422,7 +5434,7 @@ sub show_disk_usage {
 		}
 
 		if (0 == $test) {
-			$retval = system(@cmd_stack);
+			$retval = _run_cmd_stack( \@cmd_stack );
 			if (0 == $retval) {
 
 				# exit showing success
@@ -5580,7 +5592,7 @@ sub show_rsnapshot_diff {
 		print wrap_cmd(("$cmd_rsnapshot_diff " . join(' ', @cmd_args))), "\n\n";
 	}
 	if (0 == $test) {
-		$retval = system($cmd_rsnapshot_diff, @cmd_args);
+		$retval = Rsnapshot::Command::run( $cmd_rsnapshot_diff, [@cmd_args], {} );
 		if (0 == $retval) {
 			exit(0);
 		}

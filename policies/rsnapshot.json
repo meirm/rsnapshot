@@ -1,14 +1,14 @@
 {
   "name": "rsnapshot",
   "version": 1,
-  "description": "Policy for the rsnapshot scripts in this repository, applied as a ratchet. Wave 0 (this file): every rule that the current code already satisfies is on, so the gate is green and stays green. Debt still open: system_exec (16 sites) and backtick (9 sites) in rsnapshot-program.pl, which wave 1 removes by moving process execution into lib/Rsnapshot/Command.pm; metric limits, which wave 2+ reach by splitting the monolith.",
+  "description": "Policy for the rsnapshot scripts, applied as a ratchet. Wave 1: every construct ban is now on, including system_exec and backtick, because process execution lives in lib/Rsnapshot/Command.pm (the one audited module, excluded from the strict lib policy). Debt still open: metric limits, which wave 2+ reach by splitting the monolith.",
   "rules": {
     "string_eval": 1,
     "symbolic_ref": 1,
-    "backtick": 0,
+    "backtick": 1,
     "shell_pipe_open": 1,
     "two_arg_open": 1,
-    "system_exec": 0,
+    "system_exec": 1,
     "goto": 1,
     "tie": 1,
     "dynamic_require": 1,

@@ -35,11 +35,19 @@ sub contract {
     croak "Agentic::Contract: contract '$name' requires code => sub { ... }"
         unless ref $code eq 'CODE';
 
-    my ( $arg_types, $named );
+    my ( $arg_types, $named, $min_args );
     if ( $spec{args} ) {
         croak "Agentic::Contract: contract '$name' args must be an arrayref"
             unless ref $spec{args} eq 'ARRAY';
         $arg_types = [ map { _resolve_type( $_, $name ) } @{ $spec{args} } ];
+
+        # Trailing Optional[T] arguments may be omitted at the call site.
+        my $required = 0;
+        for my $type (@$arg_types) {
+            last if _is_optional($type);
+            $required++;
+        }
+        $min_args = $required;
     }
     elsif ( $spec{named} ) {
         croak "Agentic::Contract: contract '$name' named must be a hashref"
@@ -71,13 +79,19 @@ sub contract {
             }
             elsif ($arg_types) {
                 my $n = scalar @$arg_types;
-                die Agentic::Contract::Error->new(
-                    function => $name,
-                    phase    => 'arity',
-                    detail   => 'expected ' . $n . ( $n == 1 ? ' argument' : ' arguments' )
-                        . ', got ' . scalar(@args),
-                    value => \@args,
-                ) unless @args == $n;
+                unless ( @args >= $min_args && @args <= $n ) {
+                    die Agentic::Contract::Error->new(
+                        function => $name,
+                        phase    => 'arity',
+                        detail   => 'expected '
+                            . ( $min_args == $n ? $n : "$min_args..$n" )
+                            . ( $n == 1 ? ' argument' : ' arguments' )
+                            . ', got ' . scalar(@args),
+                        value => \@args,
+                    );
+                }
+
+                push @args, (undef) x ( $n - @args );    # omitted Optional[T] tail
 
                 for my $i ( 0 .. $#$arg_types ) {
                     _check_type( $name, $i + 1, $arg_types->[$i], $args[$i] );
@@ -159,6 +173,11 @@ sub _resolve_type {
         $contract_name,
         ( defined $type ? ( ref $type ? ref $type : $type ) : 'undef' ),
         join( ', ', sort keys %NAMED_TYPE );
+}
+
+sub _is_optional {
+    my $type = shift;
+    return $type->check(undef) || $type->display_name =~ /\AOptional\[/;
 }
 
 sub _describe_value {
