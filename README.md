@@ -32,6 +32,58 @@ operating systems:
  - Mac OS X
  - IRIX 6.5
 
+## rsnapshot-ap (agentic-perl)
+
+**This branch is not upstream rsnapshot.** It is the `agentic-perl` variant:
+same program, same configuration file, same command line, same snapshot layout
+on disk - re-shaped into a small-module Perl codebase that a mechanical policy
+gate checks. Upstream rsnapshot lives at
+<https://github.com/rsnapshot/rsnapshot>.
+
+What changed against upstream `master`:
+
+ * **One script became a library.** `rsnapshot-program.pl` went from 7853 lines
+   and 101 subroutines to 1547 lines and 24 subroutines. The rest lives in 24
+   modules under `lib/Rsnapshot/`, grouped by concern:
+     * `Rsnapshot::Config::*` (`Parser`, `Directives::*`, `Commands`, `Options`,
+       `Error`, `Upgrade`) turns the config surface into tables instead of one
+       1016-line `parse_config_file`.
+     * `Rsnapshot::Backup::Rsync` and `Rsnapshot::Backup::Copy` hold the rsync
+       path and the `cp -al` / hard-link path.
+     * `Rsnapshot::Rotate` owns intervals and rotation; `Rsnapshot::Script` owns
+       `cmd_preexec`, `cmd_postexec` and `backup_script`.
+     * `Rsnapshot::Command` is the single audited module allowed to spawn a
+       process; `Lock`, `Log`, `Display`, `Exit`, `Diff`, `Path`, `Value` and
+       `State` carry the rest.
+     * The POD moved out of the script into `docs/rsnapshot.pod`.
+ * **Complexity is bounded, not merely reduced.** The largest subroutine went
+   from 1016 to 105 lines, the worst cyclomatic complexity from 199 to 18 and
+   the worst nesting depth from 7 to 5. Modules under `lib/Rsnapshot/` are held
+   to 30-line subs, complexity 8, nesting 3 and 300-line files.
+ * **A policy gate enforces it.** `Agentic::Strict` (vendored under
+   `lib/Agentic/`) bans `string eval`, symbolic references, backticks, shell
+   pipes, two-argument `open`, `goto`, `tie` and dynamic `require`, and requires
+   `strict`/`warnings`/`autodie`. The rules live in `policies/*.json`; the gate
+   is `dev/agentic-gate`. It is a ratchet: modules lifted out of the monolith
+   that still carry legacy-shaped functions are listed in
+   `policies/rsnapshot-legacy.json` and move to the strict policy as they are
+   tidied.
+ * **Tests run without autotools.** `dev/run-tests.sh` performs the template
+   substitution that `./configure` would do, so the suite runs on a machine with
+   no automake.
+ * **Pending upstream work is included.** The branch carries the fixes and
+   tests that were waiting on upstream pull requests: per-backup-point options
+   (`rsync_long_args`, `include=`, `exclude=`, `one_fs=`) actually reaching the
+   rsync command, the `cmd_*` / `linux_lvm_cmd_*` directive handling, and
+   symlink handling on the copy path. Each has a new suite:
+   `t/backup_point_opts`, `t/config_commands`, `t/copy_symlink` (20 test
+   programs, up from 17).
+
+To verify a checkout:
+
+    dev/agentic-gate             # policy lint plus the regression suite
+    dev/agentic-gate --no-tests  # policy lint only
+
 If this is your first experience with rsnapshot, you may want to read the man
 page which will give you a detailed walk-through on how to get rsnapshot up and
 running and also serve as a reference of all available commands.
