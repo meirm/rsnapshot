@@ -373,7 +373,7 @@ else {
 
 # if we're just doing a configtest, exit here with the results
 if (1 == $do_configtest) {
-	exit_configtest();
+	Rsnapshot::Exit::exit_configtest($state);
 }
 
 # if we're just using "du" or "rsnapshot-diff" to check the disk space, do it now (and exit)
@@ -403,7 +403,7 @@ set_posix_locale();
 Rsnapshot::Lock::add_lockfile( $state, );
 
 # create snapshot_root if it doesn't exist (and no_create_root != 1)
-Rsnapshot::Rotate::create_snapshot_root( $state, );
+Rsnapshot::Rotate::Dirs::create_snapshot_root( $state, );
 
 # now chdir to the snapshot_root.
 # note that this is needed because in the rare case that you do this ...
@@ -426,7 +426,7 @@ Rsnapshot::Lock::remove_lockfile( $state, ) unless ($use_lazy_deletes);
 # if we got this far, the program is done running
 # write to the log and syslog with the status of the outcome
 #
-exit_with_status();
+Rsnapshot::Exit::exit_with_status($state);
 
 ########################################
 ###           SUBROUTINES            ###
@@ -1155,7 +1155,7 @@ sub linux_lvm_parseurl() {
 
 	# lvmvolname and/or path could be the string "0", so test for 'defined':
 	unless (defined($linux_lvmvgname) and defined($linux_lvmvolname) and defined($linux_lvmpath)) {
-		bail("Could not understand LVM source \"$src\" in linux_lvm_parseurl()");
+		Rsnapshot::Exit::bail( $state, "Could not understand LVM source \"$src\" in linux_lvm_parseurl()");
 	}
 	return ($linux_lvmvgname, $linux_lvmvolname, $linux_lvmpath);
 }
@@ -1172,7 +1172,7 @@ sub linux_lvm_snapshot_create {
 
 	my ($linux_lvmvgname, $linux_lvmvolname, $linux_lvmpath) = @_;
 	unless (defined($linux_lvmvgname) and defined($linux_lvmvolname) and defined($linux_lvmpath)) {
-		bail("linux_lvm_snapshot_create needs 3 parameters!");
+		Rsnapshot::Exit::bail( $state, "linux_lvm_snapshot_create needs 3 parameters!");
 	}
 
 	my @cmd_stack = ();
@@ -1193,7 +1193,7 @@ sub linux_lvm_snapshot_create {
 		$result = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack, { stdout_null => 1 } );
 
 		if ($result != 0) {
-			bail("Create LVM snapshot failed: $result");
+			Rsnapshot::Exit::bail( $state, "Create LVM snapshot failed: $result");
 		}
 	}
 }
@@ -1210,7 +1210,7 @@ sub linux_lvm_snapshot_del {
 
 	my ($linux_lvmvgname, $linux_lvmvolname, $linux_lvmpath) = @_;
 	unless (defined($linux_lvmvgname) and defined($linux_lvmvolname) and defined($linux_lvmpath)) {
-		bail("linux_lvm_snapshot_del needs 3 parameters!");
+		Rsnapshot::Exit::bail( $state, "linux_lvm_snapshot_del needs 3 parameters!");
 	}
 
 	my @cmd_stack = ();
@@ -1231,7 +1231,7 @@ sub linux_lvm_snapshot_del {
 		$result = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack, { stdout_null => 1 } );
 
 		if ($result != 0) {
-			bail("Removal of LVM snapshot failed: $result");
+			Rsnapshot::Exit::bail( $state, "Removal of LVM snapshot failed: $result");
 		}
 	}
 }
@@ -1248,7 +1248,7 @@ sub linux_lvm_mount {
 
 	my ($linux_lvmvgname, $linux_lvmvolname, $linux_lvmpath) = @_;
 	unless (defined($linux_lvmvgname) and defined($linux_lvmvolname) and defined($linux_lvmpath)) {
-		bail("linux_lvm_mount needs 3 parameters!");
+		Rsnapshot::Exit::bail( $state, "linux_lvm_mount needs 3 parameters!");
 	}
 
 	# mount the snapshot
@@ -1268,7 +1268,7 @@ sub linux_lvm_mount {
 		$result = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack );
 
 		if ($result != 0) {
-			bail("Mount LVM snapshot failed: $result");
+			Rsnapshot::Exit::bail( $state, "Mount LVM snapshot failed: $result");
 		}
 	}
 }
@@ -1293,7 +1293,7 @@ sub linux_lvm_unmount {
 		$result = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack );
 
 		if ($result != 0) {
-			bail("Unmount LVM snapshot failed: $result");
+			Rsnapshot::Exit::bail( $state, "Unmount LVM snapshot failed: $result");
 		}
 	}
 }

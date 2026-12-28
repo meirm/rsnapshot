@@ -21,7 +21,11 @@ perl -Ilib dev/agentic-perl-lint --policy policies/rsnapshot-lib.json --root . l
 
 echo "== policy: moved legacy modules (rsnapshot-legacy.json)"
 perl -Ilib dev/agentic-perl-lint --policy policies/rsnapshot-legacy.json --root . \
-	lib/Rsnapshot/Config/Upgrade.pm lib/Rsnapshot/Diff.pm lib/Rsnapshot/Lock.pm
+	lib/Rsnapshot/Config/Upgrade.pm lib/Rsnapshot/Diff.pm lib/Rsnapshot/Lock.pm \
+	lib/Rsnapshot/Exit.pm lib/Rsnapshot/Script.pm \
+	lib/Rsnapshot/Rotate.pm lib/Rsnapshot/Rotate \
+	lib/Rsnapshot/Backup/Copy.pm lib/Rsnapshot/Backup/Copy \
+	lib/Rsnapshot/Backup/Rsync.pm lib/Rsnapshot/Backup/Rsync
 
 echo "== structure (no nested sub definitions)"
 perl -Ilib dev/check-structure rsnapshot-program.pl rsnapshot-diff.pl

@@ -11,6 +11,8 @@ use Rsnapshot::Command ();
 use Rsnapshot::Value ();
 use Rsnapshot::Backup::Rsync ();
 use Rsnapshot::Backup::Copy ();
+use Rsnapshot::Backup::Copy::Sync ();
+use Rsnapshot::Rotate::Dirs ();
 
 our $VERSION = '0.01';
 
@@ -36,7 +38,7 @@ sub exec_backup_script {
 
 	# create $interval.0/$$bp_ref{'dest'} directory if it doesn't exist
 	#
-	Rsnapshot::Rotate::create_backup_point_dir( $state, $interval, $bp_ref);
+	Rsnapshot::Rotate::Dirs::create_backup_point_dir( $state, $interval, $bp_ref);
 
 	# work in a temp dir, and make this the source for the rsync operation later
 	# not having a trailing slash is a subtle distinction. it allows us to use
@@ -209,10 +211,10 @@ sub _script_sync_and_cleanup {
 			$target_dir = "$config->{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}";
 		}
 
-		Rsnapshot::Display::print_cmd( $state, "Rsnapshot::Backup::Copy::sync_if_different( $state, \"$tmpdir\", \"$target_dir\")");
+		Rsnapshot::Display::print_cmd( $state, "Rsnapshot::Backup::Copy::Sync::sync_if_different( $state, \"$tmpdir\", \"$target_dir\")");
 
 		if (0 == $state->test_mode) {
-			$result = Rsnapshot::Backup::Copy::sync_if_different( $state, "$tmpdir", "$target_dir");
+			$result = Rsnapshot::Backup::Copy::Sync::sync_if_different( $state, "$tmpdir", "$target_dir");
 			if (!defined($result)) {
 				Rsnapshot::Log::print_err( $state, "Warning! sync_if_different(\"$tmpdir\", \"$$bp_ref{'dest'}\") returned undef", 2);
 			}

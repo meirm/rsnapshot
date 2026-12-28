@@ -32,7 +32,15 @@
       "lib/Rsnapshot/Command.pm",
       "lib/Rsnapshot/Config/Upgrade.pm",
       "lib/Rsnapshot/Diff.pm",
-      "lib/Rsnapshot/Lock.pm"
+      "lib/Rsnapshot/Lock.pm",
+      "lib/Rsnapshot/Exit.pm",
+      "lib/Rsnapshot/Script.pm",
+      "lib/Rsnapshot/Rotate.pm",
+      "lib/Rsnapshot/Rotate/*.pm",
+      "lib/Rsnapshot/Backup/Copy.pm",
+      "lib/Rsnapshot/Backup/Copy/*.pm",
+      "lib/Rsnapshot/Backup/Rsync.pm",
+      "lib/Rsnapshot/Backup/Rsync/*.pm"
     ],
     "layers": []
   }
