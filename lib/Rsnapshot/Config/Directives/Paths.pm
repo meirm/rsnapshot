@@ -122,7 +122,7 @@ sub _cfg_directive_include_conf {
 		if (   (defined($value) && -f $value && -r $value)
 			|| (defined($1) && Rsnapshot::Path::is_valid_script($1))) {
 		$line_syntax_ok = 1;
-			parse_config_file( $state, $value);
+			Rsnapshot::Config::Parser::parse_config_file( $state,  $state, $value);
 		}
 		else {
 			if (defined($1)) {

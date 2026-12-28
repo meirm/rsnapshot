@@ -50,6 +50,11 @@ use Rsnapshot::Config::Options;          # per-backup-point options
 use Rsnapshot::Config::Upgrade;          # upgrade-config-file
 use Rsnapshot::Lock;                     # the lockfile
 use Rsnapshot::Diff;                     # diff and du
+use Rsnapshot::Backup::Rsync;            # rsync argument list and run
+use Rsnapshot::Backup::Copy;             # cp -al, hard links, rm -rf
+use Rsnapshot::Rotate;                   # intervals and rotation
+use Rsnapshot::Script;                   # preexec/postexec and backup_script
+use Rsnapshot::Exit;                     # bail and the exit paths
 use Rsnapshot::Display;                  # command lines and dates
 
 use DirHandle;                 # DirHandle()
@@ -189,6 +194,10 @@ my $have_printed_run_string = 0;
 my $rsync_include_args      = undef;
 my $rsync_include_file_args = undef;
 
+
+# hash used to register traps and execute in bail
+my %traps;
+
 my $state = Rsnapshot::State->new(
 	{
 		config                  => \%config_vars,
@@ -212,15 +221,15 @@ my $state = Rsnapshot::State->new(
 		link_dest               => \$link_dest,
 		default_ssh_args        => \$default_ssh_args,
 		default_rsync_long_args => \$default_rsync_long_args,
+		default_rsync_short_args => \$default_rsync_short_args,
 		default_du_args         => \$default_du_args,
 		intervals               => \@intervals,
 		backup_points           => \@backup_points,
 		reserved_words          => \@reserved_words,
+		rollback_points         => \@rollback_points,
+		traps                   => \%traps,
 	}
 );
-
-# hash used to register traps and execute in bail
-my %traps;
 $traps{"linux_lvm_snapshot"}   = 0;
 $traps{"linux_lvm_mountpoint"} = 0;
 
@@ -230,15 +239,15 @@ $traps{"linux_lvm_mountpoint"} = 0;
 
 # shut down gracefully if necessary
 $SIG{'HUP'}  = 'IGNORE';
-$SIG{'INT'}  = sub { bail('rsnapshot was sent INT signal... cleaning up'); };
-$SIG{'QUIT'} = sub { bail('rsnapshot was sent QUIT signal... cleaning up'); };
-$SIG{'ABRT'} = sub { bail('rsnapshot was sent ABRT signal... cleaning up'); };
-$SIG{'TERM'} = sub { bail('rsnapshot was sent TERM signal... cleaning up'); };
+$SIG{'INT'}  = sub { Rsnapshot::Exit::bail( $state, 'rsnapshot was sent INT signal... cleaning up'); };
+$SIG{'QUIT'} = sub { Rsnapshot::Exit::bail( $state, 'rsnapshot was sent QUIT signal... cleaning up'); };
+$SIG{'ABRT'} = sub { Rsnapshot::Exit::bail( $state, 'rsnapshot was sent ABRT signal... cleaning up'); };
+$SIG{'TERM'} = sub { Rsnapshot::Exit::bail( $state, 'rsnapshot was sent TERM signal... cleaning up'); };
 
 # For a PIPE error, we dont want any more output so set $verbose less than 1.
 $SIG{'PIPE'} = sub {
 	$verbose = 0;
-	bail(
+	Rsnapshot::Exit::bail( $state, 
 		'rsnapshot was sent PIPE signal... Hint: if rsnapshot is running from cron, check that mail is installed on this system, or redirect stdout and stderr in cron job'
 	);
 };
@@ -282,60 +291,28 @@ my @CMD_LINE_FLAG = (
 	[ D => sub { $verbose = 5; } ],
 	[ x => sub { $one_fs = 1; } ],
 );
-my @RSYNC_POINT_OPTIONS = (
-	[
-		'rsync_short_args',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{short} = $value;
+
+# what bail() must undo before exiting: an LVM snapshot that is mounted or was
+# created, and the lockfile
+Rsnapshot::Exit::set_cleanup(
+	sub {
+		my ($state) = @_;
+
+		if ( 1 == $traps{'linux_lvm_mountpoint'} ) {
+			$traps{'linux_lvm_mountpoint'} = 0;
+			linux_lvm_unmount();
 		}
-	],
-	[
-		'extra_rsync_short_args',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{short} .= '-' if ( !$a->{short} );
-			$a->{short} .= substr $value, 1;
+
+		if ( 0 ne $traps{'linux_lvm_snapshot'} ) {
+			my $tmp = $traps{'linux_lvm_snapshot'};
+			$traps{'linux_lvm_snapshot'} = 0;
+			linux_lvm_snapshot_del( linux_lvm_parseurl($tmp) );
 		}
-	],
-	[
-		'rsync_long_args',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{long} = [ Rsnapshot::Command::split_long_args_with_quotes( $state,  'rsync_long_args (for a backup point)', $value ) ];
-		}
-	],
-	[
-		'extra_rsync_long_args',
-		sub {
-			my ( $value, $a ) = @_;
-			push(
-				@{ $a->{long} },
-				Rsnapshot::Command::split_long_args_with_quotes( $state,  'extra_rsync_long_args (for a backup point)', $value )
-			);
-		}
-	],
-	[
-		'ssh_args',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{ssh} = $value;
-		}
-	],
-	[
-		'extra_ssh_args',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{ssh} .= ' ' . $value;
-		}
-	],
-	[
-		'one_fs',
-		sub {
-			my ( $value, $a ) = @_;
-			$a->{short} .= 'x' if ( 1 == $value );
-		}
-	],
+
+		Rsnapshot::Lock::remove_lockfile($state) if 0 == $stop_on_stale_lockfile;
+
+		return;
+	}
 );
 
 ########################################
@@ -391,7 +368,7 @@ if (defined($config_file) && (-r $config_file) && (!-d $config_file)) {
 else {
 
 	# warn user and exit the program
-	exit_no_config_file();
+	Rsnapshot::Exit::exit_no_config_file( $state, );
 }
 
 # if we're just doing a configtest, exit here with the results
@@ -408,7 +385,7 @@ elsif ($cmd eq 'diff') {
 	Rsnapshot::Diff::show_rsnapshot_diff( $state, );
 }
 elsif ($cmd eq 'get-latest-snapshot') {
-	show_latest_snapshot();
+	Rsnapshot::Rotate::show_latest_snapshot( $state, );
 }
 
 #
@@ -426,7 +403,7 @@ set_posix_locale();
 Rsnapshot::Lock::add_lockfile( $state, );
 
 # create snapshot_root if it doesn't exist (and no_create_root != 1)
-create_snapshot_root();
+Rsnapshot::Rotate::create_snapshot_root( $state, );
 
 # now chdir to the snapshot_root.
 # note that this is needed because in the rare case that you do this ...
@@ -438,7 +415,7 @@ chdir($config_vars{'snapshot_root'});
 
 # actually run the backup job
 # $cmd should store the name of the interval we'll run against
-handle_interval($cmd);
+Rsnapshot::Rotate::handle_interval( $state, $cmd);
 
 # if we have a lockfile, remove it
 # however, this will have already been done if use_lazy_deletes is turned
@@ -965,40 +942,6 @@ sub _dest_conflict_bail {
 # accepts an error string
 # prints to STDERR and maybe syslog. removes the lockfile if it exists.
 # exits the program safely and consistently
-sub bail {
-	my $str = shift(@_);
-
-	# print out error
-	if ($str) {
-		Rsnapshot::Log::print_err( $state, $str, 1);
-	}
-
-	# write to syslog if we're running for real (and we have a message)
-	if ((0 == $do_configtest) && (0 == $test) && defined($str) && ('' ne $str)) {
-		Rsnapshot::Log::syslog_err( $state, $str);
-	}
-
-	# umount LVM Snapshot if it is mounted
-	if (1 == $traps{"linux_lvm_mountpoint"}) {
-		$traps{"linux_lvm_mountpoint"} = 0;
-		linux_lvm_unmount();
-	}
-
-	# destroy snapshot created by rsnapshot
-	if (0 ne $traps{"linux_lvm_snapshot"}) {
-		my $tmp = $traps{"linux_lvm_snapshot"};
-		$traps{"linux_lvm_snapshot"} = 0;
-		linux_lvm_snapshot_del(linux_lvm_parseurl($tmp));
-	}
-
-	# get rid of the lockfile, if it exists
-	if (0 == $stop_on_stale_lockfile) {
-		Rsnapshot::Lock::remove_lockfile( $state, );
-	}
-
-	# exit showing an error
-	exit(1);
-}
 
 # accepts a string (or an array)
 # prints the string, but separates it across multiple lines with backslashes if necessary
@@ -1100,374 +1043,44 @@ sub set_posix_locale {
 # accepts no arguments
 # returns nothing
 # creates the snapshot_root directory (chmod 0700), if it doesn't exist and no_create_root == 0
-sub create_snapshot_root {
-
-	# attempt to create the directory if it doesn't exist
-	if (!-d "$config_vars{'snapshot_root'}") {
-
-		# make sure no_create_root == 0
-		if (defined($config_vars{'no_create_root'})) {
-			if (1 == $config_vars{'no_create_root'}) {
-				Rsnapshot::Log::print_err( $state, "rsnapshot refuses to create snapshot_root when no_create_root is enabled", 1);
-				Rsnapshot::Log::syslog_err( $state, "rsnapshot refuses to create snapshot_root when no_create_root is enabled");
-				bail();
-			}
-		}
-
-		# actually create the directory
-		Rsnapshot::Display::print_cmd( $state, "mkdir -m 0700 -p $config_vars{'snapshot_root'}/");
-		if (0 == $test) {
-			eval {
-				# don't pass a trailing slash to mkpath
-				mkpath("$config_vars{'snapshot_root'}", 0, 0700);
-			};
-			if ($@) {
-				bail(
-					"Unable to create $config_vars{'snapshot_root'}/,\nPlease make sure you have the right permissions."
-				);
-			}
-		}
-	}
-}
 
 # accepts current interval
 # returns a hash_ref containing information about the intervals
 # exits the program if we don't have good data to work with
-sub get_interval_data {
-	my $cur_interval = shift(@_);
-
-	# make sure we were passed an interval
-	if (!defined($cur_interval)) { bail("cur_interval not specified in get_interval_data()\n"); }
-
-	# the hash to return
-	my %hash;
-
-	# which of the intervals are we operating on?
-	# if we defined alpha, beta, gamma ... alpha = 0, beta = 1, gamma = 2
-	my $interval_num;
-
-	# the highest possible number for the current interval context
-	# if we are working on alpha, and alpha is set to 6, this would be
-	# equal to 5 (since we start at 0)
-	my $interval_max;
-
-	# this is the name of the previous interval, in relation to the one we're
-	# working on. e.g., if we're operating on gamma, this should be "beta"
-	my $prev_interval;
-
-	# same as $interval_max, except for the previous interval.
-	# this is used to determine which of the previous snapshots to pull from
-	# e.g., cp -al alpha.$prev_interval_max/ beta.0/
-	my $prev_interval_max;
-
-	# FIGURE OUT WHICH INTERVAL WE'RE RUNNING, AND HOW IT RELATES TO THE OTHERS
-	# THEN RUN THE ACTION FOR THE CHOSEN INTERVAL
-	# remember, in each hashref in this loop:
-	#   "interval" is something like "beta", "gamma", etc.
-	#   "number" is the number of these intervals to keep on the filesystem
-
-	my $i = 0;
-	foreach my $i_ref (@intervals) {
-
-		# this is the interval we're set to run
-		if ($$i_ref{'interval'} eq $cur_interval) {
-			$interval_num = $i;
-
-			# how many of these intervals should we keep?
-			# we start counting from 0, so subtract one
-			# e.g., 6 intervals == interval.0 .. interval.5
-			$interval_max = $$i_ref{'number'} - 1;
-
-			# we found our interval, exit the foreach loop
-			last;
-		}
-
-		# since the "last" command above breaks from this entire block,
-		# and since we loop through the intervals in order, if we got this
-		# far in the first place it means that we're looking at an interval
-		# which isn't selected to run, and that there will be more intervals in the loop.
-		# therefore, this WILL be the previous interval's information, the next time through.
-		#
-		$prev_interval = $$i_ref{'interval'};
-
-		# which of the previous interval's numbered directories should we pull from
-		# for the interval we're currently set to run?
-		# e.g., beta.0/ might get pulled from alpha.6/
-		#
-		$prev_interval_max = $$i_ref{'number'} - 1;
-
-		$i++;
-	}
-
-	# make sure we got something that makes sense
-	if ($cur_interval ne 'sync') {
-		if (!defined($interval_num)) { bail("Interval \"$cur_interval\" unknown, check $config_file"); }
-	}
-
-	# populate our hash
-	$hash{'interval'}          = $cur_interval;
-	$hash{'interval_num'}      = $interval_num;
-	$hash{'interval_max'}      = $interval_max;
-	$hash{'prev_interval'}     = $prev_interval;
-	$hash{'prev_interval_max'} = $prev_interval_max;
-
-	# and return the values
-	return (\%hash);
-}
 
 # accepts no arguments
 # prints the most recent snapshot directory and exits
 # this is for use with the get-latest-snapshot command line argument
-sub show_latest_snapshot {
-
-	# this should only be called after Rsnapshot::Config::Parser::parse_config_file( $state, ), but just in case...
-	if (!@intervals)   { bail("Error! intervals not defined in show_latest_snapshot()"); }
-	if (!%config_vars) { bail("Error! config_vars not defined in show_latest_snapshot()"); }
-
-	# regardless of .sync, this is the latest "real" snapshot
-	print $config_vars{'snapshot_root'} . '/' . $intervals[0]->{'interval'} . '.0/' . "\n";
-
-	exit(0);
-}
 
 # accepts no args
 # prints out status to the logs, then exits the program with the current exit code
-sub exit_with_status {
-	if (0 == $exit_code) {
-		Rsnapshot::Log::syslog_msg( $state, "$run_string: completed successfully");
-		Rsnapshot::Log::log_msg( $state, "$run_string: completed successfully", 2);
-		exit($exit_code);
-
-	}
-	elsif (1 == $exit_code) {
-		Rsnapshot::Log::syslog_err( $state, "$run_string: completed, but with some errors");
-		Rsnapshot::Log::log_err( $state, "$run_string: completed, but with some errors", 2);
-		exit($exit_code);
-
-	}
-	elsif (2 == $exit_code) {
-		Rsnapshot::Log::syslog_warn( $state, "$run_string: completed, but with some warnings");
-		Rsnapshot::Log::log_warn( $state, "$run_string: completed, but with some warnings", 2);
-		exit($exit_code);
-
-	}
-
-	# this should never happen
-	else {
-		Rsnapshot::Log::syslog_err( $state, "$run_string: completed, but with no definite status");
-		Rsnapshot::Log::log_err( $state, "$run_string: completed, but with no definite status", 2);
-		exit(1);
-	}
-}
 
 # accepts no arguments
 # returns nothing
 #
 # exits the program with the status of the config file (e.g., Syntax OK).
 # the exit code is 0 for success, 1 for failure (although failure should never happen)
-sub exit_configtest {
-
-	# if we're just doing a configtest, exit here with the results
-	if (1 == $do_configtest) {
-		if (1 == $config_perfect) {
-			print "Syntax OK\n";
-			exit(0);
-
-		}
-
-		# this should never happen, because any errors should have killed the program before now
-		else {
-			print "Syntax Error\n";
-			exit(1);
-		}
-	}
-}
 
 # accepts no arguments
 # prints out error messages since we can't find the config file
 # exits with a return code of 1
-sub exit_no_config_file {
-
-	if (-d $config_file) {
-		print STDERR "Can't read the config file: \"$config_file\" is a directory.\n";
-		if (0 == $do_configtest) {
-			Rsnapshot::Log::syslog_err( $state, "Can't read the config file: \"$config_file\" is a directory.\n");
-		}
-	}
-	else {
-		# warn that the config file could not be found
-		print STDERR "Config file \"$config_file\" does not exist or is not readable.\n";
-		if (0 == $do_configtest) {
-			Rsnapshot::Log::syslog_err( $state, "Config file \"$config_file\" does not exist or is not readable.");
-		}
-	}
-
-	# if we have the default config from the install, remind the user to create the real config
-	if ((-e "$config_file.default") && (!-e "$config_file")) {
-		print STDERR "Did you copy $config_file.default to $config_file yet?\n";
-	}
-
-	# exit showing an error
-	exit(1);
-}
 
 # accepts the interval (cmd) to run against
 # returns nothing
 # calls the appropriate subroutine, depending on whether this is the lowest interval or a higher one
 # also calls preexec/postexec scripts if we're working on the lowest interval
 #
-sub handle_interval {
-	my $cmd = shift(@_);
-
-	if (!defined($cmd)) { bail('cmd not defined in handle_interval()'); }
-
-	my $id_ref = get_interval_data($cmd);
-
-	my $result = 0;
-
-	# here we used to check for interval.delete directories.  This was
-	# removed when we switched to using _delete.$$ directories.  This
-	# was done so that you can run another (eg) rsnapshot alpha, while
-	# the .delete directory from the previous alpha backup was still
-	# going.  Potentially you may have several parallel deletes going on
-	# with the new scheme, but I'm pretty sure that you'll catch up
-	# eventually and not hopelessly wedge the machine -- DRC
-
-	_interval_sync_staging_toggle($cmd);
-
-	#
-	# now that the preliminaries are out of the way, the main backups happen here
-	#
-
-	_interval_run( $cmd, $id_ref );
-
-	_interval_finish_lazy_delete();
-
-
-}
 
 
 # keeps the .sync staging directory in step with the sync_first/link_dest settings
-sub _interval_sync_staging_toggle {
-	my ($cmd) = @_;
-
-	# link_dest with sync_first: nothing to prepare
-	if ( $link_dest && $config_vars{'sync_first'} ) {
-		return;
-	}
-
-	# sync_first is off: a left-over .sync directory is removed
-	if ( !$config_vars{'sync_first'} ) {
-		_interval_remove_sync_dir();
-		return;
-	}
-
-	# sync_first on, link_dest off: seed .sync from the lowest interval.0
-	_interval_seed_sync_dir();
-
-	return;
-}
 
 # removes the .sync staging directory if it exists
-sub _interval_remove_sync_dir {
-
-	my $sync_dir = "$config_vars{'snapshot_root'}/.sync";
-	return unless -d $sync_dir;
-
-	display_rm_rf("$sync_dir/");
-	if ( 0 == $test ) {
-		my $result = rm_rf("$sync_dir/");
-		bail("Error! rm_rf(\"$sync_dir/\")") if 0 == $result;
-	}
-
-	return;
-}
 
 # copies lowest.0 to .sync so the first sync_first run has data to work from
-sub _interval_seed_sync_dir {
-
-	my $sync_dir   = "$config_vars{'snapshot_root'}/.sync";
-	my $interval_0 = "$config_vars{'snapshot_root'}/" . $intervals[0]->{'interval'} . ".0";
-
-	return if -d $sync_dir;
-	return unless -d $interval_0;
-
-	display_cp_al( $interval_0, $sync_dir );
-	if ( 0 == $test ) {
-		my $result = cp_al( $interval_0, $sync_dir );
-		bail("Error! cp_al(\"$interval_0\", \"$sync_dir\")") if !$result;
-	}
-
-	return;
-}
 
 # runs the lowest interval / sync, or just rotates a higher interval
-sub _interval_run {
-	my ( $cmd, $id_ref ) = @_;
-
-		# backup the lowest interval (or sync content to staging area)
-		# we're not sure yet going in whether we'll be doing an actual backup, or just rotating snapshots for the lowest interval
-		if ((defined($$id_ref{'interval_num'}) && (0 == $$id_ref{'interval_num'})) or ($cmd eq 'sync')) {
-
-			# if we're doing a sync, run the pre/post exec scripts, and do the backup
-			if ($cmd eq 'sync') {
-				exec_cmd_preexec();
-				backup_lowest_interval($id_ref);
-				exec_cmd_postexec();
-
-			}
-
-			# if we're working on the lowest interval, either run the backup and rotate the snapshots, or just rotate them
-			# (depending on whether sync_first is enabled
-			else {
-				if ($config_vars{'sync_first'}) {
-					rotate_lowest_snapshots($$id_ref{'interval'});
-				}
-				else {
-					exec_cmd_preexec();
-					rotate_lowest_snapshots($$id_ref{'interval'});
-					backup_lowest_interval($id_ref);
-					exec_cmd_postexec();
-				}
-			}
-
-		}
-
-		# just rotate the higher intervals
-		else {
-
-			# this is not the most frequent unit, just rotate
-			rotate_higher_interval($id_ref);
-		}
-
-	return;
-}
 
 # lazy deletes: remove the lockfile early and then the _delete.$$ directory
-sub _interval_finish_lazy_delete {
-
-	return unless $use_lazy_deletes;
-
-	# remove the lockfile early: deleting the old tree can take a while and
-	# should not block other rsnapshot jobs
-	Rsnapshot::Lock::remove_lockfile( $state, );
-
-	my $delete_dir = "$config_vars{'snapshot_root'}/_delete.$$";
-
-	if ( !-d $delete_dir ) {
-		# no _delete directory: normal for the first runs and for 'sync'
-		Rsnapshot::Log::print_msg( $state, "No directory to delete: $delete_dir", 5);
-		return;
-	}
-
-	display_rm_rf($delete_dir);
-	if ( 0 == $test ) {
-		my $result = rm_rf($delete_dir);
-		bail("Error! rm_rf(\"$delete_dir\")\n") if 0 == $result;
-	}
-
-	return;
-}
 # accepts an interval_data_ref
 # acts on the interval defined as $$id_ref{'interval'} (e.g., alpha)
 # this should be the smallest interval (e.g., alpha, not beta)
@@ -1476,42 +1089,6 @@ sub _interval_finish_lazy_delete {
 # and rsync data over to .0
 #
 # does not return a value, it bails instantly if there's a problem
-sub backup_lowest_interval {
-	my $id_ref = shift(@_);
-
-	# this should never happen
-	if (!defined($id_ref)) { bail('backup_lowest_interval() expects an argument'); }
-	if (!defined($$id_ref{'interval'})) { bail('backup_lowest_interval() expects an interval'); }
-
-	# this also should never happen
-	if ($$id_ref{'interval'} ne 'sync') {
-		if (!defined($$id_ref{'interval_num'}) or (0 != $$id_ref{'interval_num'})) {
-			bail('backup_lowest_interval() can only operate on the lowest interval');
-		}
-	}
-
-	my $sync_dest_matches = 0;
-	my $sync_dest_dir     = undef;
-
-	# if we're trying to sync only certain directories, remember the path to match
-	if ($ARGV[1]) {
-		$sync_dest_dir = $ARGV[1];
-	}
-
-	$sync_dest_matches = _handle_all_backup_points( $id_ref, \$sync_dest_dir );
-
-	if ($$id_ref{'interval'} eq 'sync') {
-		if (defined($sync_dest_dir) && (0 == $sync_dest_matches)) {
-			bail("No matches found for \"$sync_dest_dir\"");
-		}
-	}
-
-	# rollback failed backups
-	rollback_failed_backups($$id_ref{'interval'});
-
-	# update mtime on $interval.0/ to show when the snapshot completed
-	touch_interval_dir($$id_ref{'interval'});
-}
 
 # accepts $interval
 # returns nothing
@@ -1523,308 +1100,30 @@ sub backup_lowest_interval {
 #
 # if we encounter an error, this script will terminate the program with an error condition
 #
-sub rotate_lowest_snapshots {
-	my $interval = shift(@_);
-
-	if (!defined($interval)) { bail('interval not defined in rotate_lowest_snapshots()'); }
-
-	my $id_ref            = get_interval_data($interval);
-	my $interval_num      = $$id_ref{'interval_num'};
-	my $interval_max      = $$id_ref{'interval_max'};
-	my $prev_interval     = $$id_ref{'prev_interval'};
-	my $prev_interval_max = $$id_ref{'prev_interval_max'};
-
-	my $result;
-
-	# cancel if sync_first is enabled but .sync directory not existent
-	if (($config_vars{'sync_first'}) && (!-d "$config_vars{'snapshot_root'}/.sync/")) {
-		Rsnapshot::Log::print_err( $state, "sync_first is enabled but there is no .sync directory. Refusing to rotate this level ($interval). Run rsnapshot with the ´sync´ command first.", 1);
-		Rsnapshot::Log::syslog_err( $state, "sync_first is enabled but there is no .sync directory. Refusing to rotate this level ($interval). Run rsnapshot with the ´sync´ command first.");
-		bail();
-	}
- 
-	_rotate_lowest_oldest( $interval, $interval_max );
-
-	_rotate_lowest_middle( $interval, $interval_max );
-
-	_rotate_lowest_zero_one( $interval, $interval_max );
-
-	return;
-}
 
 
 # .0 and .1 rotate differently when sync_first and/or link_dest are enabled
-sub _rotate_lowest_zero_one {
-	my ( $interval, $interval_max ) = @_;
-
-	if ($config_vars{'sync_first'}) {
-		_rotate_lowest_sync_first($interval);
-	}
-	elsif ((-d "$config_vars{'snapshot_root'}/$interval.0") && ($interval_max > 0)) {
-		_rotate_lowest_no_sync( $interval, $interval_max );
-	}
-
-	return;
-}
 
 
 # sync_first is enabled: .0 moves to .1, then .sync becomes the new .0
-sub _rotate_lowest_sync_first {
-	my ($interval) = @_;
-
-	my $root = $config_vars{'snapshot_root'};
-
-	# .0 becomes .1 (assuming it exists)
-	_rotate_move( "$root/$interval.0", "$root/$interval.1", "$root/$interval.0/", "$root/$interval.1/" )
-		if -d "$root/$interval.0/";
-
-	if ( 1 == $link_dest ) {
-		# link_dest: the staging area becomes the new .0
-		_rotate_move( "$root/.sync", "$root/$interval.0", "$root/.sync/", "$root/$interval.0/" )
-			if -d "$root/.sync";
-		return;
-	}
-
-	# otherwise hard link the staging area into .0
-	_rotate_cp_al(
-		"$root/.sync",
-		"$root/$interval.0",
-		"Error! cp_al(\"$root/.sync\", \"$root/$interval.0\")"
-	) if -d "$root/.sync/";
-
-	return;
-}
 
 # sync_first is not enabled: .0 moves to .1 with cp_al when link_dest is off
-sub _rotate_lowest_no_sync {
-	my ( $interval, $interval_max ) = @_;
-
-	my $root = $config_vars{'snapshot_root'};
-
-	return unless -d "$root/$interval.0" && $interval_max > 0;
-
-	if ( 1 == $link_dest ) {
-		_rotate_move( "$root/$interval.0", "$root/$interval.1", "$root/$interval.0/", "$root/$interval.1/" )
-			if -d "$root/$interval.0/";
-		return;
-	}
-
-	_rotate_cp_al(
-		"$root/$interval.0",
-		"$root/$interval.1",
-		"Error! cp_al(\"$root/$interval.0/\", \"$root/$interval.1/\")"
-	) if -d "$root/$interval.0/";
-
-	return;
-}
 
 # accepts interval, backup_point_ref, ssh_rsync_args_ref
 # returns no args
 # runs rsync on the given backup point
 # this is only run on the lowest points, not for rotations
-sub rsync_backup_point {
-	my $interval = shift(@_);
-	my $bp_ref   = shift(@_);
-
-	# validate subroutine args
-	if (!defined($interval))        { bail('interval not defined in rsync_backup_point()'); }
-	if (!defined($bp_ref))          { bail('bp_ref not defined in rsync_backup_point()'); }
-	if (!defined($$bp_ref{'src'}))  { bail('src not defined in rsync_backup_point()'); }
-	if (!defined($$bp_ref{'dest'})) { bail('dest not defined in rsync_backup_point()'); }
-
-	# set up default args for rsync and ssh
-	my $ssh_args         = $default_ssh_args;
-	my $rsync_short_args = $default_rsync_short_args;
-	my $rsync_long_args  = $default_rsync_long_args;
-
-	# other misc variables
-	my $src    = $$bp_ref{'src'};
-	my $result = undef;
-
-	my $linux_lvm_oldpwd = undef;
-	my $lvm_src          = undef;
-
-	# if we're using link-dest later, that target depends on whether we're doing a 'sync' or a regular interval
-	# if we're doing a "sync", then look at [lowest-interval].0 instead of [cur-interval].1
-	my $interval_link_dest;
-	my $interval_num_link_dest;
-
-	# start looking for link_dest targets at interval.$start_num
-	my $start_num = 1;
-
-	# if we're doing a sync, we'll start looking at [lowest-interval].0 for a link_dest target
-	if ($interval eq 'sync') {
-		$start_num = 0;
-	}
-
-	( $interval_link_dest, $interval_num_link_dest ) =
-		_rsync_find_link_dest( $interval, $bp_ref, $start_num );
-
-	# a destination that already failed is skipped (rollback plan)
-	if ( _rsync_is_rolled_back( $bp_ref, $src ) ) {
-		return (undef);
-	}
-
-	# config-file rsync/ssh arguments override the built-in defaults
-	( $rsync_short_args, $rsync_long_args, $ssh_args ) =
-		_rsync_config_args( $rsync_short_args, $rsync_long_args, $ssh_args );
-
-	# extra verbose?
-	if ($verbose > 3) { $rsync_short_args .= 'v'; }
-
-	# split up rsync long args into an array, paying attention to
-	# quoting - ideally we'd use Text::Balanced or similar, but that's
-	# only relatively recently gone into core
-	my @rsync_long_args_stack = Rsnapshot::Command::split_long_args_with_quotes( $state, 'rsync_long_args', $rsync_long_args);
-
-	# create $interval.0/$$bp_ref{'dest'} or .sync/$$bp_ref{'dest'} directory if it doesn't exist
-	# (this may create the .sync dir, which is why we had to check for it above)
-	#
-	create_backup_point_dir($interval, $bp_ref);
-
-	# per-backup-point options over the global rsync/ssh arguments
-	_rsync_apply_point_opts( $bp_ref, \$rsync_short_args, \@rsync_long_args_stack, \$ssh_args );
-
-	# apply the source kind rules (local, ssh, anonymous rsync, cwrsync, LVM)
-	my $lvm = { oldpwd => $linux_lvm_oldpwd, lvm_src => $lvm_src };
-	$src = _rsync_apply_source_kind( $src, $ssh_args, \$rsync_short_args, \@rsync_long_args_stack, $lvm );
-	$linux_lvm_oldpwd = $lvm->{oldpwd};
-	$lvm_src          = $lvm->{lvm_src};
-
-	# if we're using --link-dest, we'll need to specify the link-dest directory target
-	# this varies depending on whether we're operating on the lowest interval or doing a 'sync'
-	if (1 == $link_dest) {
-
-		# bp_ref{'dest'} and snapshot_root have already been validated, but these might be blank
-		if (defined($interval_link_dest) && defined($interval_num_link_dest)) {
-
-			# push link_dest arguments onto cmd stack
-			push(@rsync_long_args_stack,
-				"--link-dest=$config_vars{'snapshot_root'}/$interval_link_dest.$interval_num_link_dest/$$bp_ref{'dest'}"
-			);
-		}
-	}
-
-	_rsync_link_source_file( $bp_ref, $interval, $interval_link_dest, $interval_num_link_dest, $src );
-
-	# put a trailing slash on the source if we know it's a directory and it doesn't have one
-	if ((-d "$src") && ($$bp_ref{'src'} !~ /\/$/)) {
-		$src .= '/';
-	}
-
-	my @cmd_stack = _rsync_assemble_command(
-		$interval, $bp_ref, $src, $rsync_short_args, \@rsync_long_args_stack
-	);
-
-	$result = _rsync_run_command( $bp_ref, \@cmd_stack );
-
-	_rsync_lvm_cleanup( $lvm_src, $linux_lvm_oldpwd, \$result );
-
-	return;
-}
 
 
 # config-file rsync/ssh arguments override the built-in defaults
-sub _rsync_config_args {
-	my ( $rsync_short_args, $rsync_long_args, $ssh_args ) = @_;
-
-		# if the config file specified rsync or ssh args, use those instead of the hard-coded defaults in the program
-		if (defined($config_vars{'rsync_short_args'})) {
-			$rsync_short_args = $config_vars{'rsync_short_args'};
-		}
-		if (defined($config_vars{'rsync_long_args'})) {
-			$rsync_long_args = $config_vars{'rsync_long_args'};
-		}
-		if (defined($config_vars{'ssh_args'})) {
-			$ssh_args = $config_vars{'ssh_args'};
-		}
-
-	return ( $rsync_short_args, $rsync_long_args, $ssh_args );
-}
 
 # returns to the original directory and tears down any LVM snapshot that
 # rsync_backup_point created
-sub _rsync_lvm_cleanup {
-	my ( $lvm_src, $linux_lvm_oldpwd, $result_ref ) = @_;
-
-	my $result = ${$result_ref};
-
-		if (1 == $traps{"linux_lvm_mountpoint"} || 0 ne $traps{"linux_lvm_snapshot"}) {
-			Rsnapshot::Display::print_cmd( $state, "chdir($linux_lvm_oldpwd)");
-			if (0 == $test) {
-				$result = chdir($linux_lvm_oldpwd);
-				if (0 == $result) {
-					bail("Could not change directory to \"$linux_lvm_oldpwd\"");
-				}
-			}
-		}
-
-		# delete the traps manually
-		# umount LVM Snapshot if it is mounted
-		if (1 == $traps{"linux_lvm_mountpoint"}) {
-			$traps{"linux_lvm_mountpoint"} = 0;
-			linux_lvm_unmount();
-		}
-
-		# destroy snapshot created by rsnapshot
-		if (0 ne $traps{"linux_lvm_snapshot"}) {
-			$traps{"linux_lvm_snapshot"} = 0;
-			linux_lvm_snapshot_del(linux_lvm_parseurl($lvm_src));
-		}
-
-	$$result_ref = $result;
-
-	return;
-}
 #
 
 # finds the most recent snapshot that can serve as a --link-dest target
-sub _rsync_find_link_dest {
-	my ( $interval, $bp_ref, $start_num ) = @_;
-
-	my $root = $config_vars{'snapshot_root'};
-
-	# the first match wins; snapshots are looked at most recent first
-	for my $i_ref (@intervals) {
-		next unless defined( $$i_ref{'number'} );
-
-		for ( my $i = $start_num; $i < $$i_ref{'number'}; $i++ ) {
-			# a real run has already rotated, this test run has not: check i-1
-			my $i_check = ( $test && $interval ne 'sync' ) ? $i - 1 : $i;
-
-			my $candidate = "$root/$$i_ref{'interval'}.$i_check/$$bp_ref{'dest'}";
-			return ( $$i_ref{'interval'}, $i ) if -e $candidate;
-		}
-	}
-
-	return ( undef, undef );
-}
 
 # true when this destination already failed and is waiting for a rollback
-sub _rsync_is_rolled_back {
-	my ( $bp_ref, $src ) = @_;
-
-		# check to see if this destination path has already failed
-		# if it's set to be rolled back, skip out now
-		foreach my $rollback_point (@rollback_points) {
-			if (defined($rollback_point)) {
-				my $tmp_dest           = $$bp_ref{'dest'};
-				my $tmp_rollback_point = $rollback_point;
-
-				# don't compare the slashes at the end
-				$tmp_dest           = Rsnapshot::Path::remove_trailing_slash($tmp_dest);
-				$tmp_rollback_point = Rsnapshot::Path::remove_trailing_slash($tmp_rollback_point);
-
-				if ("$tmp_dest" eq "$tmp_rollback_point") {
-					Rsnapshot::Log::print_warn( $state, "$src skipped due to rollback plan", 2);
-					Rsnapshot::Log::syslog_warn( $state, "$src skipped due to rollback plan");
-					return 1;
-				}
-			}
-		}
-
-	return 0;
-}
 # split a LVM backup source into vgname volname and path
 #
 # 1. parameter: full LVM source
@@ -1835,283 +1134,17 @@ sub _rsync_is_rolled_back {
 # per-backup-point options replace or extend the global rsync/ssh arguments;
 # order matters: the plain *_args entries come before the extra_*_args entries
 
-sub _rsync_apply_point_opts {
-	my ( $bp_ref, $short_ref, $long_ref, $ssh_ref ) = @_;
-
-	my $args = {
-		short => $$short_ref,
-		long  => $long_ref,
-		ssh   => $$ssh_ref,
-	};
-
-	my $opts = $$bp_ref{'opts'};
-
-	if ($opts) {
-		for my $option (@RSYNC_POINT_OPTIONS) {
-			my ( $name, $apply ) = @$option;
-			next unless defined $opts->{$name};
-			$apply->( $opts->{$name}, $args );
-		}
-	}
-
-	# one_fs from the config applies unless the backup point set its own
-	my $point_set_one_fs = $opts && defined $opts->{one_fs};
-	if ( !$point_set_one_fs && $one_fs ) {
-		$args->{short} .= 'x';
-	}
-
-	$$short_ref = $args->{short};
-	$$ssh_ref   = $args->{ssh};
-	@$long_ref  = @{ $args->{long} };
-
-	return;
-}
 
 # applies the source-kind rules (local, ssh, anonymous rsync, cwrsync, LVM)
 # and returns the (possibly rewritten) source path
-sub _rsync_apply_source_kind {
-	my ( $src, $ssh_args, $short_ref, $long_ref, $lvm ) = @_;
-
-	my $rsync_short_args      = $$short_ref;
-	my @rsync_long_args_stack = @$long_ref;
-	my $linux_lvm_oldpwd      = $lvm->{oldpwd};
-	my $lvm_src               = $lvm->{lvm_src};
-	my $result                = undef;
-
-		# SEE WHAT KIND OF SOURCE WE'RE DEALING WITH
-		#
-		# local filesystem
-		if (Rsnapshot::Path::is_real_local_abs_path($src)) {
-
-			# no change
-
-			# if this is a user@host:/path (or ...:./path, or ...:~/...), use ssh
-		}
-		elsif (Rsnapshot::Path::is_ssh_path($src)) {
-
-			# if we have any args for SSH, add them
-			if (defined($ssh_args)) {
-				push(@rsync_long_args_stack, "--rsh=$config_vars{'cmd_ssh'} $ssh_args");
-
-			}
-
-			# no arguments is the default
-			else {
-				push(@rsync_long_args_stack, "--rsh=$config_vars{'cmd_ssh'}");
-			}
-
-			# anonymous rsync
-		}
-		elsif (Rsnapshot::Path::is_anon_rsync_path($src)) {
-
-			# make rsync quiet if we're running in quiet mode
-			if ($verbose < 2) { $rsync_short_args .= 'q'; }
-
-			# cwrsync path
-		}
-		elsif (Rsnapshot::Path::is_cwrsync_path($src)) {
-
-			# make rsync quiet if we're running in quiet mode
-			if ($verbose < 2) { $rsync_short_args .= 'q'; }
-
-			# LVM path
-		}
-		elsif (Rsnapshot::Path::is_linux_lvm_path($src)) {
-
-			# take LVM snapshot and mount, reformat src into local path
-
-			unless (defined($config_vars{'linux_lvm_snapshotsize'})) {
-				bail("Missing required argument for LVM source: linux_lvm_snapshotsize");
-			}
-			unless (defined($config_vars{'linux_lvm_snapshotname'})) {
-				bail("Missing required argument for LVM source: linux_lvm_snapshotname");
-			}
-			unless (defined($config_vars{'linux_lvm_vgpath'})) {
-				bail("Missing required argument for LVM source: linux_lvm_vgpath");
-			}
-			unless (defined($config_vars{'linux_lvm_mountpath'})) {
-				bail("Missing required argument for LVM source: linux_lvm_mountpath");
-			}
-
-			$lvm_src = $src;
-
-			linux_lvm_snapshot_create(linux_lvm_parseurl($lvm_src));
-			$traps{"linux_lvm_snapshot"} = $lvm_src;
-			linux_lvm_mount(linux_lvm_parseurl($lvm_src));
-			$traps{"linux_lvm_mountpoint"} = 1;
-
-			# rewrite src to point to mount path
-			# - to avoid including the mountpath in the snapshot, change the working directory and use a relative source
-			$linux_lvm_oldpwd = cwd();
-			Rsnapshot::Display::print_cmd( $state, "chdir($config_vars{'linux_lvm_mountpath'})");
-			if (0 == $test) {
-				$result = chdir($config_vars{'linux_lvm_mountpath'});
-				if (0 == $result) {
-					bail("Could not change directory to \"$config_vars{'linux_lvm_mountpath'}\"");
-				}
-			}
-
-			$src = './' . (linux_lvm_parseurl($lvm_src))[2];
-
-		}
-		# this should have already been validated once, but better safe than sorry
-		else {
-			bail("Could not understand source \"$src\" in backup_lowest_interval()");
-		}
-
-	$$short_ref    = $rsync_short_args;
-	@$long_ref     = @rsync_long_args_stack;
-	$lvm->{oldpwd} = $linux_lvm_oldpwd;
-	$lvm->{lvm_src} = $lvm_src;
-
-	return $src;
-}
 
 # --link-dest only works on directories: when the source is a file and the
 # previous snapshot has a copy, hard link it by hand
-sub _rsync_link_source_file {
-	my ( $bp_ref, $interval, $interval_link_dest, $interval_num_link_dest, $src ) = @_;
-
-	my $result = undef;
-
-		# SPECIAL EXCEPTION:
-		#   If we're using --link-dest AND the source is a file AND we have a copy from the last time,
-		#   manually link interval.1/foo to interval.0/foo
-		#
-		#   This is necessary because --link-dest only works on directories
-		#
-		if (   (1 == $link_dest)
-			&& (Rsnapshot::Path::is_file($src))
-			&& defined($interval_link_dest)
-			&& defined($interval_num_link_dest)
-			&& (-f "$config_vars{'snapshot_root'}/$interval_link_dest.$interval_num_link_dest/$$bp_ref{'dest'}")
-		  ) {
-
-			# these are both "destination" paths, but we're moving from .1 to .0
-			my $srcpath;
-			my $destpath;
-
-			$srcpath =
-			  "$config_vars{'snapshot_root'}/$interval_link_dest.$interval_num_link_dest/$$bp_ref{'dest'}";
-
-			if ($interval eq 'sync') {
-				$destpath = "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}";
-			}
-			else {
-				$destpath = "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}";
-			}
-
-			Rsnapshot::Display::print_cmd( $state, "ln $srcpath $destpath");
-
-			if (0 == $test) {
-				$result = link("$srcpath", "$destpath");
-
-				if (!defined($result) or (0 == $result)) {
-					Rsnapshot::Log::print_err( $state, "link(\"$srcpath\", \"$destpath\") failed", 2);
-					Rsnapshot::Log::syslog_err( $state, "link(\"$srcpath\", \"$destpath\") failed");
-				}
-			}
-		}
-	return;
-}
 
 # builds the rsync argv for one backup point
-sub _rsync_assemble_command {
-	my ( $interval, $bp_ref, $src, $rsync_short_args, $long_ref ) = @_;
-
-	my @rsync_long_args_stack = @$long_ref;
-	my @cmd_stack             = ();
-
-		# BEGIN RSYNC COMMAND ASSEMBLY
-		#   take care not to introduce blank elements into the array,
-		#   since it can confuse rsync, which in turn causes strange errors
-		#
-		@cmd_stack = ();
-		#
-		# rsync command
-		push(@cmd_stack, $config_vars{'cmd_rsync'});
-		#
-		# rsync short args
-		if (defined($rsync_short_args) && ($rsync_short_args ne '')) {
-			push(@cmd_stack, $rsync_short_args);
-		}
-		#
-		# rsync long args
-		if (@rsync_long_args_stack && (scalar(@rsync_long_args_stack) > 0)) {
-			foreach my $tmp_long_arg (@rsync_long_args_stack) {
-				if (defined($tmp_long_arg) && ($tmp_long_arg ne '')) {
-					push(@cmd_stack, $tmp_long_arg);
-				}
-			}
-		}
-		#
-		# src
-		push(@cmd_stack, "$src");
-		#
-		# dest
-		if ($interval eq 'sync') {
-			push(@cmd_stack, "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}");
-		}
-		else {
-			push(@cmd_stack, "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}");
-		}
-		#
-
-	return @cmd_stack;
-}
 
 # runs rsync for one backup point, retrying up to rsync_numtries times,
 # and hands failures to handle_rsync_error
-sub _rsync_run_command {
-	my ( $bp_ref, $cmd_ref ) = @_;
-
-	my @cmd_stack = @$cmd_ref;
-	my $result    = 1;
-
-		# RUN THE RSYNC COMMAND FOR THIS BACKUP POINT BASED ON THE @cmd_stack VARS
-		Rsnapshot::Display::print_cmd( $state, @cmd_stack);
-
-		my $tryCount = 0;
-		$result = 1;
-		if (0 == $test) {
-			while ($tryCount < $rsync_numtries && $result != 0) {
-
-				if($tryCount > 0 && $rsync_wait_between_tries > 0) {
-					Rsnapshot::Log::print_msg( $state, "retrying rsync in $rsync_wait_between_tries seconds", 5);
-					sleep($rsync_wait_between_tries);
-				}
-
-				# open rsync and capture STDOUT and STDERR
-				# the 3rd argument is undefined, that STDERR gets mashed into STDOUT and we
-				# don't have to care about getting both STREAMS together without mixing up time
-				my ($rsync_in, $rsync_out);
-				my $pid = open3($rsync_in, $rsync_out, undef, @cmd_stack)
-				  or die "Couldn't fork rsync: $!\n";
-
-				# add autoflush to get output by time and not at the end when rsync is finished
-				$rsync_out->autoflush();
-
-				while (<$rsync_out>) {
-					Rsnapshot::Log::print_msg( $state, $_, 3);
-				}
-
-				waitpid($pid, 0);
-				$result = get_retval($?);
-				$tryCount += 1;
-			}
-
-			# now we see if rsync ran successfully, and what to do about it
-			if ($result != 0) {
-				# print warnings, and set this backup point to rollback if we're using --link-dest
-				handle_rsync_error($result, $bp_ref);
-			}
-			else {
-				Rsnapshot::Log::print_msg( $state, "rsync succeeded", 5);
-			}
-		}
-
-	return $result;
-}
 
 sub linux_lvm_parseurl() {
 	my $src = shift @_;
@@ -2272,480 +1305,41 @@ sub linux_lvm_unmount {
 # accepts rsync exit code, backup_point_ref
 # prints out an appropriate error message (and logs it)
 # also adds destination path to the rollback queue if link_dest is enabled
-sub handle_rsync_error {
-	my $retval = shift(@_);
-	my $bp_ref = shift(@_);
-
-	# shouldn't ever happen
-	if (!defined($retval)) { bail('retval undefined in handle_rsync_error()'); }
-	if (0 == $retval)      { bail('retval == 0 in handle_rsync_error()'); }
-	if (!defined($bp_ref)) { bail('bp_ref undefined in handle_rsync_error()'); }
-
-	# a partial list of rsync exit values (from the rsync 2.6.0 man page)
-	#
-	# 0		Success
-	# 1		Syntax or usage error
-	# 23	Partial transfer due to error
-	# 24	Partial transfer due to vanished source files
-	#
-	# if we got error 1 and we were attempting --link-dest, there's
-	# a very good chance that this version of rsync is too old.
-	#
-	if ((1 == $link_dest) && (1 == $retval)) {
-		Rsnapshot::Log::print_err( $state, 
-			"$config_vars{'cmd_rsync'} syntax or usage error. Does this version of rsync support --link-dest?",
-			2
-		);
-		Rsnapshot::Log::syslog_err( $state, 
-			"$config_vars{'cmd_rsync'} syntax or usage error. Does this version of rsync support --link-dest?");
-
-		# 23 and 24 are treated as warnings because users might be using the filesystem during the backup
-		# if you want perfect backups, don't allow the source to be modified while the backups are running :)
-	}
-	elsif (23 == $retval) {
-		Rsnapshot::Log::print_warn( $state, 
-			"Some files and/or directories in $$bp_ref{'src'} only transferred partially during rsync operation",
-			2
-		);
-		Rsnapshot::Log::syslog_warn( $state, 
-			"Some files and/or directories in $$bp_ref{'src'} only transferred partially during rsync operation"
-		);
-
-	}
-	elsif (24 == $retval) {
-		Rsnapshot::Log::print_warn( $state, "Some files and/or directories in $$bp_ref{'src'} vanished during rsync operation", 4);
-		Rsnapshot::Log::syslog_warn( $state, "Some files and/or directories in $$bp_ref{'src'} vanished during rsync operation");
-
-	}
-
-	# other error
-	else {
-		Rsnapshot::Log::print_err( $state, "$config_vars{'cmd_rsync'} returned $retval while processing $$bp_ref{'src'}", 2);
-		Rsnapshot::Log::syslog_err( $state, "$config_vars{'cmd_rsync'} returned $retval while processing $$bp_ref{'src'}");
-
-		# set this directory to rollback if we're using link_dest
-		# (since $interval.0/ will have been moved to $interval.1/ by now)
-		if (1 == $link_dest) {
-			push(@rollback_points, $$bp_ref{'dest'});
-		}
-	}
-}
 
 # accepts interval, backup_point_ref, ssh_rsync_args_ref
 # returns no args
 # runs rsync on the given backup point
-sub exec_backup_script {
-	my $interval = shift(@_);
-	my $bp_ref   = shift(@_);
-
-	# validate subroutine args
-	if (!defined($interval)) { bail('interval not defined in exec_backup_script()'); }
-	if (!defined($bp_ref))   { bail('bp_ref not defined in exec_backup_script()'); }
-
-	# other misc variables
-	my $script = undef;
-	my $tmpdir = undef;
-	my $result = undef;
-
-	# remember what directory we started in
-	my $cwd = cwd();
-
-	# create $interval.0/$$bp_ref{'dest'} directory if it doesn't exist
-	#
-	create_backup_point_dir($interval, $bp_ref);
-
-	# work in a temp dir, and make this the source for the rsync operation later
-	# not having a trailing slash is a subtle distinction. it allows us to use
-	# the same path if it's NOT a directory when we try to delete it.
-	$tmpdir = "$config_vars{'snapshot_root'}/tmp";
-
-	_script_prepare_tmpdir($tmpdir);
-
-	# no more calls to mkpath here. the tmp dir needs a trailing slash
-	$tmpdir .= '/';
-
-	_script_run( $bp_ref, $tmpdir, $cwd );
-
-	_script_link_dest_pullback( $interval, $bp_ref );
-
-	_script_sync_and_cleanup( $interval, $bp_ref, $tmpdir );
-
-	return;
-}
 
 
 # creates the temporary working directory a backup_script runs in
-sub _script_prepare_tmpdir {
-	my ($tmpdir) = @_;
-
-	my $result = undef;
-
-		# remove the tmp directory if it's still there for some reason
-		# (this shouldn't happen unless the program was killed prematurely, etc)
-		if (-e "$tmpdir") {
-			display_rm_rf("$tmpdir/");
-
-			if (0 == $test) {
-				$result = rm_rf("$tmpdir/");
-				if (0 == $result) {
-					bail("Could not rm_rf(\"$tmpdir/\");");
-				}
-			}
-		}
-
-		# create the tmp directory
-		Rsnapshot::Display::print_cmd( $state, "mkdir -m 0755 -p $tmpdir/");
-
-		if (0 == $test) {
-			eval {
-				# don't ever pass a trailing slash to mkpath
-				mkpath("$tmpdir", 0, 0755);
-			};
-			if ($@) {
-				bail("Unable to create \"$tmpdir/\",\nPlease make sure you have the right permissions.");
-			}
-		}
-
-	return;
-}
 
 # changes into the temp directory, runs the backup script and changes back
-sub _script_run {
-	my ( $bp_ref, $tmpdir, $cwd ) = @_;
-
-	my $result = undef;
-
-		# change to the tmp directory
-		Rsnapshot::Display::print_cmd( $state, "cd $tmpdir");
-
-		if (0 == $test) {
-			$result = chdir("$tmpdir");
-			if (0 == $result) {
-				bail("Could not change directory to \"$tmpdir\"");
-			}
-		}
-
-		# run the backup script
-		#
-		# the assumption here is that the backup script is written in such a way
-		# that it creates files in its current working directory.
-		#
-		# the backup script should return 0 on success, anything else is
-		# considered a failure.
-		#
-		Rsnapshot::Display::print_cmd( $state, $$bp_ref{'script'});
-
-		if (0 == $test) {
-			$result = Rsnapshot::Command::shell( $$bp_ref{'script'} );
-			if ($result != 0) {
-
-				# bitmask return value
-				my $retval = get_retval($result);
-
-				Rsnapshot::Log::print_err( $state, "backup_script $$bp_ref{'script'} returned $retval", 2);
-				Rsnapshot::Log::syslog_err( $state, "backup_script $$bp_ref{'script'} returned $retval");
-
-				# if the backup script failed, roll back to the last good data
-				push(@rollback_points, $$bp_ref{'dest'});
-			}
-		}
-
-		# change back to the previous directory
-		# (/ is a special case)
-		if ('/' eq $cwd) {
-			Rsnapshot::Display::print_cmd( $state, "cd $cwd");
-		}
-		else {
-			Rsnapshot::Display::print_cmd( $state, "cd $cwd/");
-		}
-
-		if (0 == $test) {
-			chdir($cwd);
-		}
-
-	return;
-}
 
 # link_dest: pull the previous files up as links so the new snapshot has a baseline
-sub _script_link_dest_pullback {
-	my ( $interval, $bp_ref ) = @_;
-
-	return unless 1 == $link_dest;
-
-	my $root = $config_vars{'snapshot_root'};
-	my $dest = $$bp_ref{'dest'};
-
-	# for a sync the baseline is the lowest interval.0, for a normal run it is .1
-	my ( $lastdir, $curdir );
-	if ( $interval eq 'sync' ) {
-		$lastdir = "$root/" . $intervals[0]->{'interval'} . ".0/$dest";
-		$curdir  = "$root/.sync/$dest";
-	}
-	else {
-		$lastdir = "$root/$interval.1/$dest";
-		$curdir  = "$root/$interval.0/$dest";
-	}
-
-	# a trailing slash is required for an existing tree
-	$lastdir .= '/' unless $lastdir =~ m{/$};
-	$curdir  .= '/' unless $curdir  =~ m{/$};
-
-	return unless -e $lastdir;
-	return if -e $curdir;    # already populated, never clobber
-
-	display_cp_al( $lastdir, $curdir );
-	return if 0 != $test;
-
-	if ( !cp_al( $lastdir, $curdir ) ) {
-		Rsnapshot::Log::print_err( $state, "Warning! cp_al(\"$lastdir\", \"$curdir/\")", 2);
-	}
-
-	return;
-}
 
 # syncs the script output into the snapshot interval and removes the tmp dir
-sub _script_sync_and_cleanup {
-	my ( $interval, $bp_ref, $tmpdir ) = @_;
-
-	my $result = undef;
-
-		# sync the output of the backup script into this snapshot interval
-		# this is using a native function since rsync doesn't quite do what we want
-		#
-		# rsync doesn't work here because it sees that the timestamps are different, and
-		# insists on changing things even if the files are bit for bit identical on content.
-		#
-		# check to see where we're syncing to
-		my $target_dir;
-		if ($interval eq 'sync') {
-			$target_dir = "$config_vars{'snapshot_root'}/.sync/$$bp_ref{'dest'}";
-		}
-		else {
-			$target_dir = "$config_vars{'snapshot_root'}/$interval.0/$$bp_ref{'dest'}";
-		}
-
-		Rsnapshot::Display::print_cmd( $state, "sync_if_different(\"$tmpdir\", \"$target_dir\")");
-
-		if (0 == $test) {
-			$result = sync_if_different("$tmpdir", "$target_dir");
-			if (!defined($result)) {
-				Rsnapshot::Log::print_err( $state, "Warning! sync_if_different(\"$tmpdir\", \"$$bp_ref{'dest'}\") returned undef", 2);
-			}
-		}
-
-		# remove the tmp directory
-		if (-e "$tmpdir") {
-			display_rm_rf("$tmpdir");
-
-			if (0 == $test) {
-				$result = rm_rf("$tmpdir");
-				if (0 == $result) {
-					bail("Could not rm_rf(\"$tmpdir\");");
-				}
-			}
-		}
-
-	return;
-}
-sub exec_cmd {
-	my $cmd = shift(@_);
-
-	my $return = 0;
-	my $retval = 0;
-
-	if (!defined($cmd) or ('' eq $cmd)) {
-		Rsnapshot::Log::print_err( $state, "Warning! Command \"$cmd\" not found", 2);
-		return (undef);
-	}
-
-	Rsnapshot::Display::print_cmd( $state, $cmd);
-	if (0 == $test) {
-		my $pre_systemcall_cwd = cwd();
-
-		# run $cmd from $HOME, allows unmounting of the snapshot root by
-		# cmd_postexec config option (se Debian Bug #660372)
-		chdir();
-		$return = Rsnapshot::Command::shell($cmd);
-
-		# return to the directory we were in before executing $cmd
-		chdir($pre_systemcall_cwd);
-
-		if (!defined($return)) {
-			Rsnapshot::Log::print_err( $state, "Warning! exec_cmd(\"$cmd\") returned undef", 2);
-		}
-
-		# bitmask to get the real return value
-		$retval = get_retval($return);
-	}
-
-	return ($retval);
-}
 
 # accepts no arguments
 # returns the exit code of the defined preexec script, or undef if the command is not found
 # runs every backup point: rsync, backup_script or backup_exec, honouring a
 # 'sync <dest>' filter when one was given on the command line. Returns how
 # many points matched that filter.
-sub _handle_all_backup_points {
-	my ( $id_ref, $sync_dest_dir_ref ) = @_;
-
-	my $matches = 0;
-	for my $bp_ref (@backup_points) {
-		$matches += _run_one_backup_point( $id_ref, $bp_ref, $sync_dest_dir_ref );
-	}
-
-	return $matches;
-}
 
 # one backup point; returns 1 when it matched a 'sync <dest>' filter
-sub _run_one_backup_point {
-	my ( $id_ref, $bp_ref, $sync_dest_dir_ref ) = @_;
-
-	if (   defined( $$bp_ref{'dest'} )
-		&& ( defined( $$bp_ref{'src'} ) || defined( $$bp_ref{'script'} ) ) )
-	{
-		return _sync_point_matches( $$id_ref{'interval'}, $bp_ref, $sync_dest_dir_ref );
-	}
-
-	if ( defined( $$bp_ref{'cmd'} ) ) {
-		_run_backup_exec($bp_ref);
-		return 0;
-	}
-
-	bail('invalid backup point data in backup_lowest_interval()');
-}
 
 # 1 when this point matches the optional 'sync <dest>' filter and ran
-sub _sync_point_matches {
-	my ( $interval, $bp_ref, $sync_dest_dir_ref ) = @_;
-
-	my $sync_dest_dir = $$sync_dest_dir_ref;
-
-	if ( $interval eq 'sync' && defined($sync_dest_dir) ) {
-		my $avail_path = Rsnapshot::Path::remove_trailing_slash( $$bp_ref{'dest'} );
-		my $req_path   = Rsnapshot::Path::remove_trailing_slash($sync_dest_dir);
-
-		return 0 unless $avail_path eq $req_path;
-
-		_run_point_action( $interval, $bp_ref );
-		return 1;
-	}
-
-	_run_point_action( $interval, $bp_ref );
-	return 0;
-}
 
 # rsync or backup_script for one point
-sub _run_point_action {
-	my ( $interval, $bp_ref ) = @_;
-
-	if ( $$bp_ref{'src'} ) {
-		rsync_backup_point( $interval, $bp_ref );
-	}
-	elsif ( $$bp_ref{'script'} ) {
-		exec_backup_script( $interval, $bp_ref );
-	}
-
-	return;
-}
 
 # a backup_exec command; a required command that fails aborts the run
-sub _run_backup_exec {
-	my ($bp_ref) = @_;
 
-	my $rc = exec_cmd( $$bp_ref{'cmd'} );
-
-	if ( $rc != 0 ) {
-		if ( $$bp_ref{'importance'} eq 'required' ) {
-			bail("\"$$bp_ref{'cmd'}\" returned \"$rc\". Exiting.");
-		}
-		Rsnapshot::Log::print_warn( $state,  "\"$$bp_ref{'cmd'}\" returned \"$rc\"", 2 );
-	}
-
-	return;
-}
-
-sub exec_cmd_preexec {
-	my $retval = 0;
-
-	# exec_cmd will only run if we're not in test mode
-	if (defined($config_vars{'cmd_preexec'})) {
-		$retval = exec_cmd("$config_vars{'cmd_preexec'}");
-	}
-
-	if (!defined($retval)) {
-		Rsnapshot::Log::print_err( $state, "$config_vars{'cmd_preexec'} not found", 2);
-	}
-
-	if (0 != $retval) {
-		bail("cmd_preexec \"$config_vars{'cmd_preexec'}\" returned $retval");
-	}
-
-	return ($retval);
-}
 
 # accepts no arguments
 # returns the exit code of the defined preexec script, or undef if the command is not found
-sub exec_cmd_postexec {
-	my $retval = 0;
-
-	# exec_cmd will only run if we're not in test mode
-	if (defined($config_vars{'cmd_postexec'})) {
-		$retval = exec_cmd("$config_vars{'cmd_postexec'}");
-	}
-
-	if (!defined($retval)) {
-		Rsnapshot::Log::print_err( $state, "$config_vars{'cmd_postexec'} not found", 2);
-	}
-
-	if (0 != $retval) {
-		bail("cmd_postexec \"$config_vars{'cmd_postexec'}\" returned $retval");
-	}
-
-	return ($retval);
-}
 
 # accepts interval, backup_point_ref
 # returns nothing
 # exits the program if it encounters a fatal error
-sub create_backup_point_dir {
-	my $interval = shift(@_);
-	my $bp_ref   = shift(@_);
-
-	# validate subroutine args
-	if (!defined($interval)) { bail('interval not defined in create_interval_0()'); }
-	if (!defined($bp_ref))   { bail('bp_ref not defined in create_interval_0()'); }
-
-	# create missing parent directories inside the $interval.x directory
-	my @dirs = split(/\//, $$bp_ref{'dest'});
-	pop(@dirs);
-
-	# don't mkdir for dest unless we have to
-	my $destpath;
-	if ($interval eq 'sync') {
-		$destpath = "$config_vars{'snapshot_root'}/.sync/" . join('/', @dirs);
-	}
-	else {
-		$destpath = "$config_vars{'snapshot_root'}/$interval.0/" . join('/', @dirs);
-	}
-
-	# make sure we DON'T have a trailing slash (for mkpath)
-	if ($destpath =~ m/\/$/) {
-		$destpath = Rsnapshot::Path::remove_trailing_slash($destpath);
-	}
-
-	# create the directory if it doesn't exist
-	if (!-e "$destpath") {
-		Rsnapshot::Display::print_cmd( $state, "mkdir -m 0755 -p $destpath/");
-
-		if (0 == $test) {
-			eval { mkpath("$destpath", 0, 0755); };
-			if ($@) {
-				bail("Could not mkpath(\"$destpath/\", 0, 0755);");
-			}
-		}
-	}
-}
 
 # accepts interval we're operating on
 # returns nothing important
@@ -2756,70 +1350,10 @@ sub create_backup_point_dir {
 #
 # undoes failed backups: removes whatever landed in the destination interval
 # and hard links the previous copy of that path back in
-sub rollback_failed_backups {
-	my $interval = shift(@_);
-
-	if ( !defined($interval) ) { bail('interval not defined in rollback_failed_backups()'); }
-
-	my $root = $config_vars{'snapshot_root'};
-
-	# handle 'sync' case: .sync is rebuilt from the lowest interval.0
-	my ( $interval_src, $interval_dest );
-	if ( $interval eq 'sync' ) {
-		$interval_src  = $intervals[0]->{'interval'} . '.0';
-		$interval_dest = '.sync';
-	}
-	else {
-		$interval_src  = "$interval.1";
-		$interval_dest = "$interval.0";
-	}
-
-	for my $rollback_point (@rollback_points) {
-		my $src  = "$root/$interval_src/$rollback_point";
-		my $dest = "$root/$interval_dest/$rollback_point";
-
-		next unless -e $src;    # nothing to roll back from
-
-		Rsnapshot::Log::print_warn( $state, "Rolling back \"$rollback_point\"", 2);
-		Rsnapshot::Log::syslog_warn( $state, "Rolling back \"$rollback_point\"");
-
-		# whatever landed in the destination interval goes away first
-		_rotate_remove( $dest, "Error! rm_rf(\"$dest\")\n" ) if -e $dest;
-
-		# hard link the previous copy back in; it costs (almost) no space
-		_rotate_cp_al( $src, $dest, "Error! cp_al(\"$src\", \"$dest\")" );
-	}
-
-	return;
-}
 
 # accepts interval
 # returns nothing
 # updates mtime on $interval.0
-sub touch_interval_dir {
-	my $interval = shift(@_);
-
-	if (!defined($interval)) { bail('interval not defined in touch_interval()'); }
-
-	my $interval_dir;
-
-	if ($interval eq 'sync') {
-		$interval_dir = '.sync';
-	}
-	else {
-		$interval_dir = $interval . '.0';
-	}
-
-	# update mtime of $interval.0 to reflect the time this snapshot was taken
-	Rsnapshot::Display::print_cmd( $state, "touch $config_vars{'snapshot_root'}/$interval_dir/");
-
-	if (0 == $test && -e "$config_vars{'snapshot_root'}/$interval_dir/") {
-		my $result = utime(time(), time(), "$config_vars{'snapshot_root'}/$interval_dir/");
-		if (0 == $result) {
-			bail("Could not utime(time(), time(), \"$config_vars{'snapshot_root'}/$interval_dir/\");");
-		}
-	}
-}
 
 # accepts an interval_data_ref
 # looks at $$id_ref{'interval'} as the interval to act on,
@@ -2833,300 +1367,36 @@ sub touch_interval_dir {
 
 # moves the oldest snapshot to _delete.$$ (lazy deletes) or removes it
 # renames one snapshot directory, printing the command and bailing on failure
-sub _rotate_move {
-	my ( $from, $to, $err_from, $err_to ) = @_;
-
-	Rsnapshot::Display::print_cmd( $state,  "mv", "$from/ $to/" );
-	return if $test;
-
-	my $result = safe_rename( $from, $to );
-	return if 0 != $result;
-
-	my $errstr = '';
-	$errstr .= "Error! safe_rename(\"$err_from\", \"";
-	$errstr .= "$err_to\")";
-	bail($errstr);
-}
 
 # removes a snapshot directory, printing the command and bailing on failure
-sub _rotate_remove {
-	my ( $dir, $err ) = @_;
-
-	display_rm_rf($dir);
-	return if $test;
-
-	my $result = rm_rf($dir);
-	bail($err) if 0 == $result;
-
-	return;
-}
 
 # hard links one snapshot tree to another, printing the command and bailing on failure
-sub _rotate_cp_al {
-	my ( $from, $to, $err ) = @_;
 
-	display_cp_al( $from, $to );
-	return if $test;
-
-	my $result = cp_al( $from, $to );
-	bail($err) if !$result;
-
-	return;
-}
-
-sub _rotate_lowest_oldest {
-	my ( $interval, $interval_max ) = @_;
-
-	my $root   = $config_vars{'snapshot_root'};
-	my $oldest = "$root/$interval.$interval_max";
-
-	return unless -d $oldest && $interval_max > 0;
-
-	# lazy deletes move the oldest directory aside instead of deleting it now
-	if ( 1 == $use_lazy_deletes ) {
-		_rotate_move( $oldest, "$root/_delete.$$", "$oldest/", "$root/_delete.$$/" );
-		return;
-	}
-
-	_rotate_remove( "$oldest/", "Error! rm_rf(\"$oldest/\")\n" );
-
-	return;
-}
 
 # shifts $interval.N to $interval.(N+1) for the middle of the range
-sub _rotate_lowest_middle {
-	my ( $interval, $interval_max ) = @_;
-
-	return unless $interval_max > 0;
-
-	my $root        = $config_vars{'snapshot_root'};
-	my $dir_rotated = 0;
-
-	for ( my $i = $interval_max - 1; $i > 0; $i-- ) {
-		my $dir = "$root/$interval.$i";
-
-		if ( !-d $dir ) {
-			# a hole after a rotation: report it, do not fail
-			Rsnapshot::Log::print_msg( $state, "Note: $dir missing, cannot rotate it", 4) if $dir_rotated;
-			next;
-		}
-
-		_rotate_move( $dir, "$root/$interval." . ( $i + 1 ), "$dir/", "$root/$interval." . ( $i + 1 ) . '/' );
-		$dir_rotated = 1;
-	}
-
-	return;
-}
-sub rotate_higher_interval {
-	my $id_ref = shift(@_);
-
-	# this should never happen
-	if (!defined($id_ref)) { bail('rotate_higher_interval() expects an interval_data_ref'); }
-
-	# this also should never happen
-	if (!defined($$id_ref{'interval_num'}) or (0 == $$id_ref{'interval_num'})) {
-		bail('rotate_higher_interval() can only operate on the higher intervals');
-	}
-
-	# set up variables for convenience since we refer to them extensively
-	my $interval          = $$id_ref{'interval'};
-	my $interval_num      = $$id_ref{'interval_num'};
-	my $interval_max      = $$id_ref{'interval_max'};
-	my $prev_interval     = $$id_ref{'prev_interval'};
-	my $prev_interval_max = $$id_ref{'prev_interval_max'};
-
-	# here we check, if $prev_interval.$prev_interval_max exists and only do the rotation, if from that level can be pulled...
-	# otherwise bail. Maybe there should be an option for such new behaviour, too?
-	if (!-d "$config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max") {
-		Rsnapshot::Log::print_err( $state, "Did not find previous interval max ($config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max), refusing to rotate this level ($interval)", 1);
-		Rsnapshot::Log::syslog_err( $state, "Did not find previous interval max ($config_vars{'snapshot_root'}/$prev_interval.$prev_interval_max), refusing to rotate this level ($interval)");
-		bail();
-	}
- 
-	_rotate_higher_oldest( $interval, $interval_max );
-
-	_rotate_higher_middle( $interval, $interval_max );
-
-	_rotate_higher_pull_up( $interval, $interval_num, $prev_interval, $prev_interval_max );
-
-
-}
 
 
 # moves or deletes the oldest snapshot of a higher interval
-sub _rotate_higher_oldest {
-	my ( $interval, $interval_max ) = @_;
-
-	my $root   = $config_vars{'snapshot_root'};
-	my $oldest = "$root/$interval.$interval_max";
-
-	if ( !-d $oldest ) {
-		Rsnapshot::Log::print_msg( $state, "$oldest not present (yet), nothing to delete", 4);
-		return;
-	}
-
-	if ( 1 == $use_lazy_deletes ) {
-		_rotate_move( $oldest, "$root/_delete.$$", "$oldest/", "$root/_delete.$$/" );
-		return;
-	}
-
-	_rotate_remove( "$oldest/", "Could not rm_rf(\"$oldest/\");" );
-
-	return;
-}
 
 # shifts .N to .N+1 inside a higher interval
-sub _rotate_higher_middle {
-	my ( $interval, $interval_max ) = @_;
-
-	my $root = $config_vars{'snapshot_root'};
-
-	for ( my $i = $interval_max - 1; $i >= 0; $i-- ) {
-		my $dir = "$root/$interval.$i";
-
-		if ( !-d $dir ) {
-			Rsnapshot::Log::print_msg( $state, "$dir not present (yet), nothing to rotate", 4);
-			next;
-		}
-
-		_rotate_move( $dir, "$root/$interval." . ( $i + 1 ), "$dir/", "$root/$interval." . ( $i + 1 ) . '/' );
-	}
-
-	return;
-}
 
 # moves prev_interval.max up into interval.0
-sub _rotate_higher_pull_up {
-	my ( $interval, $interval_num, $prev_interval, $prev_interval_max ) = @_;
-
-	my $root    = $config_vars{'snapshot_root'};
-	my $prevdir = "$root/$prev_interval.$prev_interval_max";
-
-	if ( !-d $prevdir ) {
-		Rsnapshot::Log::print_msg( $state, "$prevdir not present (yet), nothing to copy", 2);
-		return;
-	}
-
-	# only pull up when the previous interval really has something to give
-	if ( $prev_interval_max < 1 && $interval_num < 2 ) {
-		Rsnapshot::Log::print_err( $state, "$prev_interval must be above 1 to keep snapshots at the $interval level", 1);
-		exit(1);
-	}
-
-	_rotate_move( $prevdir, "$root/$interval.0", "$prevdir/", "$root/$interval.0/" );
-
-	return;
-}
 # accepts src, dest
 # prints out the cp -al command that would be run, based on config file data
-sub display_cp_al {
-	my $src  = shift(@_);
-	my $dest = shift(@_);
-
-	# remove trailing slashes (for newer versions of GNU cp)
-	$src  = Rsnapshot::Path::remove_trailing_slash($src);
-	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
-
-	if (!defined($src))  { bail('src not defined in display_cp_al()'); }
-	if (!defined($dest)) { bail('dest not defined in display_cp_al()'); }
-
-	if (defined($config_vars{'cmd_cp'})) {
-		Rsnapshot::Display::print_cmd( $state, "$config_vars{'cmd_cp'} -al $src $dest");
-	}
-	else {
-		Rsnapshot::Display::print_cmd( $state, "native_cp_al(\"$src\", \"$dest\")");
-	}
-}
 
 # stub subroutine
-# calls either gnu_cp_al() or native_cp_al()
+# calls either Rsnapshot::Backup::Copy::gnu_cp_al( $state, ) or Rsnapshot::Backup::Copy::native_cp_al( $state, )
 # returns the value directly from whichever subroutine it calls
 # also prints out what's happening to the screen, if appropriate
-sub cp_al {
-	my $src    = shift(@_);
-	my $dest   = shift(@_);
-	my $result = 0;
-
-	# use gnu cp if we have it
-	if (defined($config_vars{'cmd_cp'})) {
-		$result = gnu_cp_al("$src", "$dest");
-
-	}
-
-	# fall back to the built-in native perl replacement, followed by an rsync clean-up step
-	else {
-
-		# native cp -al
-		$result = native_cp_al("$src", "$dest");
-		if (1 != $result) {
-			return ($result);
-		}
-
-		# rsync clean-up
-		$result = rsync_cleanup_after_native_cp_al("$src", "$dest");
-	}
-
-	return ($result);
-}
 
 # This is to test whether cp -al seems to work in a simple case
 # return 0  if cp -al succeeds
 # return 1  if cp -al fails
 # return -1 if something else failed - test inconclusive
-sub test_cp_al {
-	my $s = "$config_vars{'snapshot_root'}/cp_al1";
-	my $d = "$config_vars{'snapshot_root'}/cp_al2";
-	my $result;
-
-	-d $s || mkdir($s) || return (-1);
-	open(TT1, ">>$s/tt1") || return (-1);
-	close(TT1) || return (-1);
-	$result = Rsnapshot::Command::run( $config_vars{'cmd_cp'}, [ '-al', $s, $d ], {} );
-	if ($result != 0) {
-		return (1);
-	}
-	unlink("$d/tt1");
-	unlink("$s/tt1");
-	rmdir($d);
-	rmdir($s);
-	return (0);
-}
 
 # this is a wrapper to call the GNU version of "cp"
 # it might fail in mysterious ways if you have a different version of "cp"
 #
-sub gnu_cp_al {
-	my $src    = shift(@_);
-	my $dest   = shift(@_);
-	my $result = 0;
-	my $status;
-
-	# make sure we were passed two arguments
-	if (!defined($src))  { return (0); }
-	if (!defined($dest)) { return (0); }
-
-	# remove trailing slashes (for newer versions of GNU cp)
-	$src  = Rsnapshot::Path::remove_trailing_slash($src);
-	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
-
-	if (!-d "$src") {
-		Rsnapshot::Log::print_err( $state, "gnu_cp_al() needs a valid directory as an argument", 2);
-		return (0);
-	}
-
-	# make the system call to GNU cp
-	$result = Rsnapshot::Command::run( $config_vars{'cmd_cp'}, [ '-al', $src, $dest ], {} );
-	if ($result != 0) {
-		$status = $result >> 8;
-		Rsnapshot::Log::print_err( $state, "$config_vars{'cmd_cp'} -al $src $dest failed (result $result, exit status $status).", 2);
-		if (test_cp_al() > 0) {
-			Rsnapshot::Log::print_err( $state, "Perhaps your cp does not support -al options?", 2);
-		}
-		return (0);
-	}
-
-	return (1);
-}
 
 # This is a purpose built, native perl replacement for GNU "cp -al".
 # However, it is not quite as good. it does not copy "special" files:
@@ -3142,111 +1412,10 @@ sub gnu_cp_al {
 #
 # In the great perl tradition, this returns 1 on success, 0 on failure.
 #
-sub native_cp_al {
-	my $src    = shift(@_);
-	my $dest   = shift(@_);
-	my $dh     = undef;
-	my $result = 0;
-
-	# make sure we were passed two arguments
-	if (!defined($src))  { return (0); }
-	if (!defined($dest)) { return (0); }
-
-	# make sure we have a source directory
-	if (!-d "$src") {
-		Rsnapshot::Log::print_err( $state, "native_cp_al() needs a valid source directory as an argument", 2);
-		return (0);
-	}
-
-	# strip trailing slashes off the directories,
-	# since we'll add them back on later
-	$src  = Rsnapshot::Path::remove_trailing_slash($src);
-	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
-
-	# LSTAT SRC
-	my $st = lstat("$src");
-	if (!defined($st)) {
-		Rsnapshot::Log::print_err( $state, "Warning! Could not lstat source dir (\"$src\") : $!", 2);
-		return (0);
-	}
-
-	return (0) unless _cp_native_prepare_dest( $src, $dest, $st );
-
-	# READ DIR CONTENTS
-	$dh = new DirHandle("$src");
-	if (defined($dh)) {
-		my @nodes = $dh->read();
-
-		# loop through all nodes in this dir
-		foreach my $node (@nodes) {
-
-			# skip '.' and '..'
-			next if ($node =~ m/^\.\.?$/o);
-
-			# make sure the node we just got is valid (this is highly unlikely to fail)
-			my $st = lstat("$src/$node");
-			if (!defined($st)) {
-				Rsnapshot::Log::print_err( $state, "Warning! Could not lstat source node (\"$src/$node\") : $!", 2);
-				next;
-			}
-
-			_cp_native_node( $src, $dest, $node );
-
-			## rsync_cleanup_after_native_cp_al() will take care of the files we can't handle here
-			#
-			## FIFO
-			#} elsif ( -p "$src/$node" ) {
-			#	# Rsnapshot::Log::print_err( $state, "Warning! Ignoring FIFO $src/$node", 2);
-			#
-			## SOCKET
-			#} elsif ( -S "$src/$node" ) {
-			#	# Rsnapshot::Log::print_err( $state, "Warning! Ignoring socket: $src/$node", 2);
-			#
-			## BLOCK DEVICE
-			#} elsif ( -b "$src/$node" ) {
-			#	# Rsnapshot::Log::print_err( $state, "Warning! Ignoring special block file: $src/$node", 2);
-			#
-			## CHAR DEVICE
-			#} elsif ( -c "$src/$node" ) {
-			#	# Rsnapshot::Log::print_err( $state, "Warning! Ignoring special character file: $src/$node", 2);
-			#}
-		}
-
-	}
-	else {
-		Rsnapshot::Log::print_err( $state, "Could not open \"$src\". Do you have adequate permissions?", 2);
-		return (0);
-	}
-
-	# close open dir handle
-	if (defined($dh)) { $dh->close(); }
-	undef($dh);
-
-	# UTIME DEST
-	# print and/or log this if necessary
-	if (($verbose > 4) or ($loglevel > 4)) {
-		my $cmd_string = "utime(" . $st->atime . ", " . $st->mtime . ", \"$dest\");";
-
-		if ($verbose > 4) {
-			Rsnapshot::Display::print_cmd( $state, $cmd_string);
-		}
-		elsif ($loglevel > 4) {
-			Rsnapshot::Log::log_msg( $state, $cmd_string, 4);
-		}
-	}
-	$result = utime($st->atime, $st->mtime, "$dest");
-	if (!$result) {
-		Rsnapshot::Log::print_err( $state, "Warning! Could not set utime(" . $st->atime . ", " . $st->mtime . ", \"$dest\") : $!",
-			2);
-		return (0);
-	}
-
-	return (1);
-}
 
 # If we're using native_cp_al(), it can't transfer special files.
 # So, to make sure no one misses out, this subroutine gets called every time directly
-# after native_cp_al(), with the same source and destinations paths.
+# after Rsnapshot::Backup::Copy::native_cp_al( $state, ), with the same source and destinations paths.
 #
 # Essentially it is running between two almost identical hard linked directory trees.
 # However, it will transfer over the few (if any) special files that were otherwise
@@ -3259,277 +1428,18 @@ sub native_cp_al {
 
 
 # creates $dest with the mode of $st and chowns it when running as root
-sub _cp_native_prepare_dest {
-	my ( $src, $dest, $st ) = @_;
-
-	my $result = 0;
-
-		# MKDIR DEST (AND SET MODE)
-		if (!-d "$dest") {
-
-			_trace_call("mkdir(\"$dest\", " . Rsnapshot::Path::get_perms($st->mode) . ")");
-
-			$result = mkdir("$dest", $st->mode);
-			if (!$result) {
-				Rsnapshot::Log::print_err( $state, "Warning! Could not mkdir(\"$dest\", $st->mode) : $!", 2);
-				return (0);
-			}
-		}
-
-		# CHOWN DEST (if root)
-		if (0 == $<) {
-
-			# make sure destination is not a symlink
-			if (!-l "$dest") {
-
-				_trace_call("safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\")");
-
-				$result = safe_chown($st->uid, $st->gid, "$dest");
-				if (!$result) {
-					Rsnapshot::Log::print_err( $state, "Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");", 2);
-					return (0);
-				}
-			}
-		}
-
-	return (1);
-}
 # prints and/or logs a cp-al step when the verbosity is high enough
-sub _trace_call {
-	my $cmd_string = shift;
-
-	if ( ($verbose > 4) or ($loglevel > 4) ) {
-		if ($verbose > 4) {
-			Rsnapshot::Display::print_cmd( $state, $cmd_string);
-		}
-		elsif ($loglevel > 4) {
-			Rsnapshot::Log::log_msg( $state,  $cmd_string, 4 );
-		}
-	}
-
-	return;
-}
 
 # one directory entry of native_cp_al: symlink, hard link or recursion
-sub _cp_native_node {
-	my ( $src, $dest, $node ) = @_;
-
-	my $result = undef;
-
-		# SYMLINK (must be tested for first, because it will also pass the file and dir tests)
-		if (-l "$src/$node") {
-
-			_trace_call("copy_symlink(\"$src/$node\", \"$dest/$node\")");
-
-			$result = copy_symlink("$src/$node", "$dest/$node");
-			if (0 == $result) {
-				Rsnapshot::Log::print_err( $state, "Warning! copy_symlink(\"$src/$node\", \"$dest/$node\")", 2);
-				return;
-			}
-
-			# FILE
-		}
-		elsif (-f "$src/$node") {
-
-			_trace_call("link(\"$src/$node\", \"$dest/$node\");");
-
-			# make a hard link
-			$result = link("$src/$node", "$dest/$node");
-			if (!$result) {
-				Rsnapshot::Log::print_err( $state, "Warning! Could not link(\"$src/$node\", \"$dest/$node\") : $!", 2);
-				return;
-			}
-
-			# DIRECTORY
-		}
-		elsif (-d "$src/$node") {
-
-			_trace_call("native_cp_al(\"$src/$node\", \"$dest/$node\")");
-
-			# call this subroutine recursively, to create the directory
-			$result = native_cp_al("$src/$node", "$dest/$node");
-			if (!$result) {
-				Rsnapshot::Log::print_err( $state, "Warning! Recursion error in native_cp_al(\"$src/$node\", \"$dest/$node\")", 2);
-				return;
-			}
-		}
-
-	return;
-}
-sub rsync_cleanup_after_native_cp_al {
-	my $src  = shift(@_);
-	my $dest = shift(@_);
-
-	my $local_rsync_short_args = '-a';
-
-	# if the user asked for -E, we should use it here too.
-	# should we check for OS X?  Dunno, but for now that extra
-	# check is in here as we know we need it there, and so
-	# this is the smallest change for the smallest number of
-	# people
-	$local_rsync_short_args .= 'E'
-	  if ( defined($config_vars{'rsync_short_args'})
-		&& $config_vars{'rsync_short_args'} =~ /E/
-		&& $^O eq 'darwin');
-
-	my @cmd_stack = ();
-
-	# make sure we were passed two arguments
-	if (!defined($src))  { return (0); }
-	if (!defined($dest)) { return (0); }
-
-	# make sure we have a source directory
-	if (!-d "$src") {
-		Rsnapshot::Log::print_err( $state, "rsync_cleanup_after_native_cp_al() needs a valid source directory as an argument", 2);
-		return (0);
-	}
-
-	# make sure we have a destination directory
-	if (!-d "$dest") {
-		Rsnapshot::Log::print_err( $state, "rsync_cleanup_after_native_cp_al() needs a valid destination directory as an argument",
-			2);
-		return (0);
-	}
-
-	# make sure src and dest both have a trailing slash for rsync
-	$src =~ s/\/?$/\//;
-	$dest =~ s/\/?$/\//;
-
-	# check verbose settings and modify rsync's short args accordingly
-	if ($verbose > 3) { $local_rsync_short_args .= 'v'; }
-
-	# setup rsync command
-	#
-	# rsync
-	push(@cmd_stack, $config_vars{'cmd_rsync'});
-	#
-	# short args
-	push(@cmd_stack, $local_rsync_short_args);
-	#
-	# long args (not the defaults)
-	push(@cmd_stack, '--delete');
-	push(@cmd_stack, '--numeric-ids');
-	#
-	# src
-	push(@cmd_stack, "$src");
-	#
-	# dest
-	push(@cmd_stack, "$dest");
-
-	Rsnapshot::Display::print_cmd( $state, @cmd_stack);
-
-	if (0 == $test) {
-		my $result = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack );
-
-		if ($result != 0) {
-
-			# bitmask return value
-			my $retval = get_retval($result);
-
-			# a partial list of rsync exit values
-			# 0		Success
-			# 23	Partial transfer due to error
-			# 24	Partial transfer due to vanished source files
-
-			if (23 == $retval) {
-				Rsnapshot::Log::print_warn( $state, 
-					"Some files and/or directories in $src only transferred partially during rsync_cleanup_after_native_cp_al operation",
-					2
-				);
-				Rsnapshot::Log::syslog_warn( $state, 
-					"Some files and/or directories in $src only transferred partially during rsync_cleanup_after_native_cp_al operation"
-				);
-			}
-			elsif (24 == $retval) {
-				Rsnapshot::Log::print_warn( $state, 
-					"Some files and/or directories in $src vanished during rsync_cleanup_after_native_cp_al operation",
-					2
-				);
-				Rsnapshot::Log::syslog_warn( $state, 
-					"Some files and/or directories in $src vanished during rsync_cleanup_after_native_cp_al operation");
-
-			}
-			else {
-
-				# other error
-				bail("rsync returned error $retval in rsync_cleanup_after_native_cp_al()");
-			}
-		}
-	}
-
-	return (1);
-}
 
 # accepts a path
 # displays the rm command according to the config file
-sub display_rm_rf {
-	my $path = shift(@_);
-
-	if (!defined($path)) { bail('display_rm_rf() requires an argument'); }
-
-	if (defined($config_vars{'cmd_rm'})) {
-		Rsnapshot::Display::print_cmd( $state, "$config_vars{'cmd_rm'} -rf $path");
-	}
-	else {
-		Rsnapshot::Display::print_cmd( $state, "rm -rf $path");
-	}
-}
 
 # stub subroutine
-# calls either cmd_rm_rf() or the native perl rmtree()
+# calls either Rsnapshot::Backup::Copy::cmd_rm_rf( $state, ) or the native perl rmtree()
 # returns 1 on success, 0 on failure
-sub rm_rf {
-	my $path   = shift(@_);
-	my $result = 0;
-
-	# make sure we were passed an argument
-	if (!defined($path)) { return (0); }
-
-	# extra bonus safety feature!
-	# confirm that whatever we're deleting must be inside the snapshot_root
-	if (index($path, $config_vars{'snapshot_root'}) != 0) {
-		bail("rm_rf() tried to delete something outside of $config_vars{'snapshot_root'}! Quitting now!");
-	}
-
-	# use the rm command if we have it
-	if (defined($config_vars{'cmd_rm'})) {
-		$result = cmd_rm_rf("$path");
-
-	}
-
-	# fall back on rmtree()
-	else {
-
-		# remove trailing slash just in case
-		$path =~ s/\/$//;
-		$result = rmtree("$path", 0, 0);
-	}
-
-	return ($result);
-}
 
 # this is a wrapper to the "rm" program, called with the "-rf" flags.
-sub cmd_rm_rf {
-	my $path   = shift(@_);
-	my $result = 0;
-
-	# make sure we were passed an argument
-	if (!defined($path)) { return (0); }
-
-	if (!-e "$path") {
-		Rsnapshot::Log::print_err( $state, "cmd_rm_rf() needs a valid file path as an argument", 2);
-		return (0);
-	}
-
-	# make the system call to /bin/rm
-	$result = Rsnapshot::Command::run( $config_vars{'cmd_rm'}, [ '-rf', $path ], {} );
-	if ($result != 0) {
-		Rsnapshot::Log::print_err( $state, "Warning! $config_vars{'cmd_rm'} failed.", 2);
-		return (0);
-	}
-
-	return (1);
-}
 
 # accepts no arguments
 # calls the 'du' command to show rsnapshot's disk usage
@@ -3567,64 +1477,6 @@ sub cmd_rm_rf {
 # resolves the two paths given on the command line: a path that exists locally
 # is used as is, otherwise it is looked up under snapshot_root
 # both arguments must exist and be directories
-sub sync_if_different {
-	my $src    = shift(@_);
-	my $dest   = shift(@_);
-	my $result = 0;
-
-	# make sure we were passed two arguments
-	if (!defined($src))  { return (0); }
-	if (!defined($dest)) { return (0); }
-
-	# make sure we have a source directory
-	if (!-d "$src") {
-		Rsnapshot::Log::print_err( $state, "sync_if_different() needs a valid source directory as its first argument", 2);
-		return (0);
-	}
-
-	# strip trailing slashes off the directories,
-	# since we'll add them back on later
-	$src  = Rsnapshot::Path::remove_trailing_slash($src);
-	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
-
-	# copy everything from src to dest
-	# print and/or log this if necessary
-	if (($verbose > 4) or ($loglevel > 4)) {
-		my $cmd_string = "sync_cp_src_dest(\"$src\", \"$dest\")";
-
-		if ($verbose > 4) {
-			Rsnapshot::Display::print_cmd( $state, $cmd_string);
-		}
-		elsif ($loglevel > 4) {
-			Rsnapshot::Log::log_msg( $state, $cmd_string, 4);
-		}
-	}
-	$result = sync_cp_src_dest("$src", "$dest");
-	if (!$result) {
-		Rsnapshot::Log::print_err( $state, "Warning! sync_cp_src_dest(\"$src\", \"$dest\")", 2);
-		return (0);
-	}
-
-	# delete everything from dest that isn't in src
-	# print and/or log this if necessary
-	if (($verbose > 4) or ($loglevel > 4)) {
-		my $cmd_string = "sync_rm_dest(\"$src\", \"$dest\")";
-
-		if ($verbose > 4) {
-			Rsnapshot::Display::print_cmd( $state, $cmd_string);
-		}
-		elsif ($loglevel > 4) {
-			Rsnapshot::Log::log_msg( $state, $cmd_string, 4);
-		}
-	}
-	$result = sync_rm_dest("$src", "$dest");
-	if (!$result) {
-		Rsnapshot::Log::print_err( $state, "Warning! sync_rm_dest(\"$src\", \"$dest\")", 2);
-		return (0);
-	}
-
-	return (1);
-}
 
 # accepts src, dest
 # "copies" everything from src to dest, mainly using hard links
@@ -3632,428 +1484,33 @@ sub sync_if_different {
 # returns 1 on success, 0 if any failures occur
 # copies anything different from $src into $dest, recursively, hard linking
 # files and recreating symlinks
-sub sync_cp_src_dest {
-	my $src  = shift(@_);
-	my $dest = shift(@_);
-
-	# make sure we were passed two arguments
-	if ( !defined($src) )  { return (0); }
-	if ( !defined($dest) ) { return (0); }
-
-	# make sure we have a source directory
-	if ( !-d "$src" ) {
-		Rsnapshot::Log::print_err( $state, "sync_if_different() needs a valid source directory as its first argument", 2);
-		return (0);
-	}
-
-	# strip trailing slashes off the directories, since we'll add them back on later
-	$src  = Rsnapshot::Path::remove_trailing_slash($src);
-	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
-
-	my $st = lstat("$src");
-	if ( !defined($st) ) {
-		Rsnapshot::Log::print_err( $state, "Could not lstat(\"$src\")", 2);
-		return (0);
-	}
-
-	return (0) unless _cp_prepare_dest( $src, $dest, $st );
-
-	my $dh = new DirHandle("$src");
-	unless ( defined($dh) ) {
-		return (1);
-	}
-
-	for my $node ( $dh->read() ) {
-		next if ( $node =~ m/^\.\.?$/o );
-		return (0) unless _cp_one_node( $src, $dest, $node );
-	}
-
-	$dh->close();
-	return (1);
-}
 
 # makes sure $dest exists as a directory with the mode, owner and group of $st
-sub _cp_prepare_dest {
-	my ( $src, $dest, $st ) = @_;
-
-	if ( !-d "$dest" ) {
-		if ( -e "$dest" ) {
-			if ( 0 == unlink("$dest") ) {
-				Rsnapshot::Log::print_err( $state, "Warning! Could not unlink(\"$dest\")", 2);
-				return (0);
-			}
-		}
-
-		if ( !mkdir( "$dest", $st->mode ) ) {
-			Rsnapshot::Log::print_err( $state, "Warning! Could not mkdir(\"$dest\", $st->mode);", 2);
-			return (0);
-		}
-	}
-
-	# only root may chown; a symlink is never chowned (it was unlinked above)
-	if ( 0 == $< && !-l "$dest" ) {
-		if ( !safe_chown( $st->uid, $st->gid, "$dest" ) ) {
-			Rsnapshot::Log::print_err( $state,  "Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");", 2 );
-			return (0);
-		}
-	}
-
-	return (1);
-}
 
 # dispatches one directory entry to the handler for its type; returns 0 to
 # abort the whole copy, 1 to continue with the next entry
-sub _cp_one_node {
-	my ( $src, $dest, $node ) = @_;
 
-	# -l comes before -d and -f: a symlink also claims to be one of those
-	return _cp_node_symlink( $src, $dest, $node ) if -l "$src/$node";
-	return _cp_node_dir( $src, $dest, $node ) if -d "$src/$node";
-	return _cp_node_file( $src, $dest, $node ) if -f "$src/$node";
 
-	_cp_node_special( $src, $dest, $node );
-	return 1;
-}
 
-sub _cp_node_symlink {
-	my ( $src, $dest, $node ) = @_;
 
-	# nuke whatever is in the destination: a real file or directory is in the way
-	if ( -e "$dest/$node" ) {
-		if ( (-l "$dest/$node") || (!-d "$dest/$node") ) {
-			if ( 0 == unlink("$dest/$node") ) {
-				Rsnapshot::Log::print_err( $state, "Warning! Could not unlink(\"$dest/$node\")", 2);
-				return 1;
-			}
-		}
-		elsif ( 0 == rm_rf("$dest/$node") ) {
-			Rsnapshot::Log::print_err( $state, "Could not rm_rf(\"$dest/$node\")", 2);
-			return 1;
-		}
-	}
-
-	if ( 0 == copy_symlink( "$src/$node", "$dest/$node" ) ) {
-		Rsnapshot::Log::print_err( $state, "Warning! copy_symlink(\"$src/$node\", \"$dest/$node\") failed", 2);
-		return 0;
-	}
-
-	return 1;
-}
-
-sub _cp_node_dir {
-	my ( $src, $dest, $node ) = @_;
-
-	# a symlink might claim to be a directory, so check for that first
-	if ( -e "$dest/$node" ) {
-		if ( (-l "$dest/$node") || (!-d "$dest/$node") ) {
-			if ( 0 == unlink("$dest/$node") ) {
-				Rsnapshot::Log::print_err( $state, "Warning! unlink(\"$dest/$node\") failed", 2);
-				return 1;
-			}
-		}
-	}
-
-	if ( !sync_cp_src_dest( "$src/$node", "$dest/$node" ) ) {
-		Rsnapshot::Log::print_err( $state, "Warning! Recursion error in sync_cp_src_dest(\"$src/$node\", \"$dest/$node\")", 2);
-	}
-
-	return 1;
-}
-
-sub _cp_node_file {
-	my ( $src, $dest, $node ) = @_;
-
-	# a symlink or a directory in the destination is in the way: remove it
-	if ( -l "$dest/$node" ) {
-		if ( 0 == unlink("$dest/$node") ) {
-			Rsnapshot::Log::print_err( $state, "Warning! unlink(\"$dest/$node\") failed", 2);
-			return 1;
-		}
-	}
-
-	if ( -d "$dest/$node" ) {
-		if ( 0 == rm_rf("$dest/$node") ) {
-			Rsnapshot::Log::print_err( $state, "Could not rm_rf(\"$dest/$node\")", 2);
-			return 0;
-		}
-	}
-
-	if ( -e "$dest/$node" ) {
-		# identical files are left alone; different ones are replaced by a link
-		return 1 if 1 != file_diff( "$src/$node", "$dest/$node" );
-
-		if ( 0 == unlink("$dest/$node") ) {
-			Rsnapshot::Log::print_err( $state, "Warning! unlink(\"$dest/$node\") failed", 2);
-			return 1;
-		}
-	}
-
-	if ( 0 == link( "$src/$node", "$dest/$node" ) ) {
-		Rsnapshot::Log::print_err( $state, "Warning! link(\"$src/$node\", \"$dest/$node\") failed", 2);
-	}
-
-	return 1;
-}
-
-sub _cp_node_special {
-	my ( $src, $dest, $node ) = @_;
-
-	Rsnapshot::Log::print_err( $state, "Warning! Ignoring FIFO $src/$node", 2)                  if -p "$src/$node";
-	Rsnapshot::Log::print_err( $state, "Warning! Ignoring socket: $src/$node", 2)               if -S "$src/$node";
-	Rsnapshot::Log::print_err( $state, "Warning! Ignoring special block file: $src/$node", 2)   if -b "$src/$node";
-	Rsnapshot::Log::print_err( $state, "Warning! Ignoring special character file: $src/$node", 2) if -c "$src/$node";
-
-	return;
-}
 
 # deletes entries from $dest that are not in $src (and replaces mismatched
 # types), then recurses into directories that exist in both
-sub sync_rm_dest {
-	my $src    = shift(@_);
-	my $dest   = shift(@_);
-	my $dh     = undef;
-	my $result = 0;
-	my $retval = 1;           # return code for this subroutine
-
-	# make sure we were passed two arguments
-	if ( !defined($src) )  { return (0); }
-	if ( !defined($dest) ) { return (0); }
-
-	if ( !-d "$src" ) {
-		Rsnapshot::Log::print_err( $state, "sync_rm_dest() needs a valid source directory as its first argument", 2);
-		return (0);
-	}
-
-	if ( !-d "$dest" ) {
-		Rsnapshot::Log::print_err( $state, "sync_rm_dest() needs a valid destination directory as its second argument", 2);
-		return (0);
-	}
-
-	# strip trailing slashes off the directories, since we'll add them back on later
-	$src  = Rsnapshot::Path::remove_trailing_slash($src);
-	$dest = Rsnapshot::Path::remove_trailing_slash($dest);
-
-	$dh = new DirHandle("$dest");
-	if ( defined($dh) ) {
-		for my $node ( $dh->read() ) {
-			next if ( $node =~ m/^\.\.?$/o );
-			_sync_rm_node( $src, $dest, $node );
-		}
-		$dh->close();
-	}
-
-	return ($retval);
-}
 
 # one entry of sync_rm_dest: delete it, fix its type, or recurse
-sub _sync_rm_node {
-	my ( $src, $dest, $node ) = @_;
-
-	# not in src at all: delete it
-	if ( !-e "$src/$node" ) {
-		_rm_dest_entry( $dest, $node );
-		return;
-	}
-
-	# src is a file (or symlink) but dest is a directory: remove the directory
-	if ( (-l "$src/$node") || (!-d "$src/$node") ) {
-		if ( -d "$dest/$node" ) {
-			if ( 0 == rm_rf("$dest/$node") ) {
-				Rsnapshot::Log::print_err( $state, "Warning! Could not delete \"$dest/$node\"", 2);
-			}
-		}
-	}
-	# src is a directory but dest is a file or symlink: remove the file
-	elsif ( -d "$src/$node" ) {
-		if ( (-l "$dest/$node") || (!-d "$dest/$node") ) {
-			if ( 0 == unlink("$dest/$node") ) {
-				Rsnapshot::Log::print_err( $state, "Warning! Could not delete \"$dest/$node\"", 2);
-				return;
-			}
-		}
-	}
-
-	# both are directories: recurse and compare what is inside
-	if ( -d "$src/$node" ) {
-		if ( !sync_rm_dest( "$src/$node", "$dest/$node" ) ) {
-			Rsnapshot::Log::print_err( $state, "Warning! Recursion error in sync_rm_dest(\"$src/$node\", \"$dest/$node\")", 2);
-		}
-	}
-
-	return;
-}
 
 # deletes one entry from $dest: unlink a file or symlink, rm_rf a directory
-sub _rm_dest_entry {
-	my ( $dest, $node ) = @_;
 
-	if ( (-l "$dest/$node") || (!-d "$dest/$node") ) {
-		if ( 0 == unlink("$dest/$node") ) {
-			Rsnapshot::Log::print_err( $state, "Warning! Could not delete \"$dest/$node\"", 2);
-		}
-		return;
-	}
-
-	if ( 0 == rm_rf("$dest/$node") ) {
-		Rsnapshot::Log::print_err( $state, "Warning! Could not delete \"$dest/$node\"", 2);
-	}
-
-	return;
-}
-
-sub _chown_dest_if_root {
-	my ( $dest, $st ) = @_;
-
-	# only root may chown, and only an existing path can be chowned
-	return unless 0 == $<;
-	return unless -e "$dest";
-
-	_trace_call( "safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");" );
-
-	if ( 0 == safe_chown( $st->uid, $st->gid, "$dest" ) ) {
-		Rsnapshot::Log::print_err( $state,  "Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\")", 2 );
-		return (0);
-	}
-
-	return;
-}
 # accepts return value from the system() command
 # bitmasks it, and returns the same thing "echo $?" would from the shell
-sub get_retval {
-	my $retval = shift(@_);
-
-	if (!defined($retval)) {
-		bail('get_retval() was not passed a value');
-	}
-	if ($retval !~ m/^\d+$/) {
-		bail("get_retval() was passed $retval, a number is required");
-	}
-
-	if ($retval & 0x7f) {
-		return (128 + ($retval & 0x7f));
-	}
-
-	return ($retval >> 8);
-}
 
 # accepts two file paths
 # returns 0 if they're the same, 1 if they're different
 # returns undef if one or both of the files can't be found, opened, or closed
-sub file_diff {
-	my $file1  = shift(@_);
-	my $file2  = shift(@_);
-	my $st1    = undef;
-	my $st2    = undef;
-	my $buf1   = undef;
-	my $buf2   = undef;
-	my $result = undef;
-
-	# number of bytes to read at once
-	my $BUFSIZE = 16384;
-
-	# boolean file comparison flag. assume they're the same.
-	my $is_different = 0;
-
-	if (!-r "$file1") { return (undef); }
-	if (!-r "$file2") { return (undef); }
-
-	# CHECK FILE SIZES FIRST
-	$st1 = lstat("$file1");
-	$st2 = lstat("$file2");
-
-	if (!defined($st1)) { return (undef); }
-	if (!defined($st2)) { return (undef); }
-
-	# if the files aren't even the same size, they can't possibly be the same.
-	# don't waste time comparing them more intensively
-	if ($st1->size != $st2->size) {
-		return (1);
-	}
-
-	# ok, we're still here.
-	# that means we have to compare files one chunk at a time
-
-	# open both files
-	$result = open(FILE1, "$file1");
-	if (!defined($result)) {
-		return (undef);
-	}
-	$result = open(FILE2, "$file2");
-	if (!defined($result)) {
-		close(FILE1);
-		return (undef);
-	}
-
-	# compare files
-	while (read(FILE1, $buf1, $BUFSIZE) && read(FILE2, $buf2, $BUFSIZE)) {
-
-		# exit this loop as soon as possible
-		if ($buf1 ne $buf2) {
-			$is_different = 1;
-			last;
-		}
-	}
-
-	# close both files
-	$result = close(FILE2);
-	if (!defined($result)) {
-		close(FILE1);
-		return (undef);
-	}
-	$result = close(FILE1);
-	if (!defined($result)) {
-		return (undef);
-	}
-
-	# return our findings
-	return ($is_different);
-}
 
 # accepts src, dest (file paths)
 # calls rename(), forcing the mtime to be correct (to work around a bug in rare versions of the Linux 2.4 kernel)
 # returns 1 on success, 0 on failure, just like the real rename() command
-sub safe_rename {
-	my $src  = shift(@_);
-	my $dest = shift(@_);
-
-	my $st;
-	my $retval;
-	my $result;
-
-	# validate src and dest paths
-	if (!defined($src)) {
-		Rsnapshot::Log::print_err( $state, "safe_rename() needs a valid source file path as an argument", 2);
-		return (0);
-	}
-	if (!defined($dest)) {
-		Rsnapshot::Log::print_err( $state, "safe_rename() needs a valid destination file path as an argument", 2);
-		return (0);
-	}
-
-	# stat file before rename
-	$st = stat($src);
-	if (!defined($st)) {
-		Rsnapshot::Log::print_err( $state, "Could not stat() \"$src\"", 2);
-		return (0);
-	}
-
-	# rename the file
-	$retval = rename("$src", "$dest");
-	if (1 != $retval) {
-		Rsnapshot::Log::print_err( $state, "Could not rename(\"$src\", \"$dest\")", 2);
-		return (0);
-	}
-
-	# give it back the old mtime and atime values
-	$result = utime($st->atime, $st->mtime, "$dest");
-	if (!defined($result)) {
-		Rsnapshot::Log::print_err( $state, "Could not utime( $st->atime, $st->mtime, \"$dest\")", 2);
-		return (0);
-	}
-
-	# if we made it this far, it must have worked
-	return (1);
-}
 
 # accepts no args
 # checks the config file for version number
@@ -4077,129 +1534,7 @@ sub safe_rename {
 # without following symlinks
 # returns 1 upon success (or if lchown() not present)
 # returns 0 on failure
-sub copy_symlink {
-	my $src    = shift(@_);
-	my $dest   = shift(@_);
-	my $st     = undef;
-	my $result = undef;
 
-	my $link_deref_path = undef;
-
-	# make sure it's actually a symlink
-	if (!-l "$src") {
-		print_err("Warning! \"$src\" not a symlink in copy_symlink()", 2);
-		return (0);
-	}
-
-	# make sure we aren't clobbering the destination
-	if (-e "$dest") {
-		print_err("Warning! \"$dest\" exists!", 2);
-		return (0);
-	}
-
-	# LSTAT
-	$st = lstat("$src");
-	if (!defined($st)) {
-		print_err("Warning! lstat(\"$src\") failed", 2);
-		return (0);
-	}
-
-	# CREATE THE SYMLINK
-	# This is done in two steps:
-	# Reading/dereferencing the link, and creating a new one
-	#
-	# Why not just hard link the symlink?
-	# see http://www.rsnapshot.org/security/2005/001.html
-	# and also msgid <5036B23B.3000606@scubaninja.com> on
-	# rsnapshot-discuss, on 2012-08-23
-	#
-	# Step 1: READ THE LINK
-	if (($verbose > 4) or ($loglevel > 4)) {
-		my $cmd_string = "readlink(\"$src\")\n";
-
-		if ($verbose > 4) {
-			print_cmd($cmd_string);
-		}
-		elsif ($loglevel > 4) {
-			log_msg($cmd_string, 4);
-		}
-	}
-	$link_deref_path = readlink("$src");
-	if (!defined($link_deref_path)) {
-		print_err("Warning! Could not readlink(\"$src\")", 2);
-		return (0);
-	}
-	#
-	# Step 2: RECREATE THE LINK
-	if (($verbose > 4) or ($loglevel > 4)) {
-		my $cmd_string = "symlink(\"$link_deref_path\", \"$dest\")\n";
-
-		if ($verbose > 4) {
-			print_cmd($cmd_string);
-		}
-		elsif ($loglevel > 4) {
-			log_msg($cmd_string, 4);
-		}
-	}
-	$result = symlink("$link_deref_path", "$dest");
-	if (0 == $result) {
-		print_err("Warning! Could not symlink(\"$link_deref_path\"), \"$dest\")", 2);
-		return (0);
-	}
-
-	# CHOWN DEST (if root)
-	if (0 == $<) {
-
-		# make sure the symlink even exists
-		if (-e "$dest") {
-
-			# print and/or log this if necessary
-			if (($verbose > 4) or ($loglevel > 4)) {
-				my $cmd_string = "safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\");";
-
-				if ($verbose > 4) {
-					print_cmd($cmd_string);
-				}
-				elsif ($loglevel > 4) {
-					log_msg($cmd_string, 4);
-				}
-			}
-
-			$result = safe_chown($st->uid, $st->gid, "$dest");
-
-			if (0 == $result) {
-				print_err("Warning! Could not safe_chown(" . $st->uid . ", " . $st->gid . ", \"$dest\")", 2);
-				return (0);
-			}
-		}
-	}
-
-	return (1);
-}
-
-sub safe_chown {
-	my $uid      = shift(@_);
-	my $gid      = shift(@_);
-	my $filepath = shift(@_);
-
-	my $result = undef;
-
-	if (!defined($uid) or !defined($gid) or !defined($filepath)) {
-		Rsnapshot::Log::print_err( $state, "safe_chown() needs uid, gid, and filepath", 2);
-		return (0);
-	}
-	if (!-e "$filepath") {
-		Rsnapshot::Log::print_err( $state, "safe_chown() needs a valid filepath (not \"$filepath\")", 2);
-		return (0);
-	}
-
-	$result = lchown($uid, $gid, "$filepath");
-	if (!defined($result)) {
-		return (0);
-	}
-
-	return (1);
-}
 
 ########################################
 ###          PERLDOC / POD           ###

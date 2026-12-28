@@ -1,6 +1,7 @@
 package Rsnapshot::Config::Parser;
 use Agentic::Strict;
 use Rsnapshot::State ();
+use Rsnapshot::Exit ();
 use Rsnapshot::Config::Error ();
 use Rsnapshot::Value ();
 use Rsnapshot::Config::Directives ();
@@ -38,12 +39,12 @@ sub _open_config_source {
 
 	if ( $current_config_file =~ /^`(.*)`$/ ) {
 		open( my $handle, "$1 |" )
-			or bail("Couldn't execute \"$1\" to get config information\n");
+			or Rsnapshot::Exit::bail( $state, "Couldn't execute \"$1\" to get config information\n");
 		return $handle;
 	}
 
 	my $handle = IO::File->new($current_config_file)
-		or bail("Could not open config file \"$current_config_file\"\nAre you sure you have permission?");
+		or Rsnapshot::Exit::bail( $state, "Could not open config file \"$current_config_file\"\nAre you sure you have permission?");
 
 	return $handle;
 }

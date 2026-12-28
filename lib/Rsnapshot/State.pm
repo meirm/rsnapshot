@@ -79,6 +79,7 @@ sub link_dest               { $_[0]->_scalar('link_dest') }
 sub set_link_dest           { $_[0]->_set_scalar( 'link_dest', $_[1] ) }
 sub default_ssh_args        { $_[0]->_scalar('default_ssh_args') }
 sub default_rsync_long_args { $_[0]->_scalar('default_rsync_long_args') }
+sub default_rsync_short_args { $_[0]->_scalar('default_rsync_short_args') }
 sub default_du_args         { $_[0]->_scalar('default_du_args') }
 sub default_priority        { 2 }
 sub intervals               { $_[0]{intervals} }
@@ -86,6 +87,7 @@ sub set_intervals           { $_[0]{intervals} = $_[1]; return }
 sub backup_points           { $_[0]{backup_points} }
 sub reserved_words          { $_[0]{reserved_words} }
 sub rollback_points        { $_[0]{rollback_points} }
+sub traps                  { $_[0]{traps} }
 
 sub verbose                 { $_[0]->_scalar('verbose') }
 sub set_verbose             { $_[0]->_set_scalar( 'verbose', $_[1] ) }

@@ -256,13 +256,13 @@ sub _du_run {
 		# if we can see any of the intervals, find out how much space they're taking up
 		# most likely we can either see all of them or none at all
 		if (scalar(@du_dirs) > 0) {
-			my @cmd_stack = ($cmd_du, split_long_args_with_quotes('du_args', $du_args), @du_dirs);
+			my @cmd_stack = ($cmd_du, Rsnapshot::Command::split_long_args_with_quotes( $state, 'du_args', $du_args), @du_dirs);
 			if (defined($state->verbose) && ($state->verbose >= 3)) {
 				print Rsnapshot::Display::wrap_cmd(join(' ', @cmd_stack)), "\n\n";
 			}
 
 			if (0 == $state->test_mode) {
-				$retval = _run_cmd_stack( \@cmd_stack );
+				$retval = Rsnapshot::Command::_run_cmd_stack( $state,  \@cmd_stack );
 				if (0 == $retval) {
 
 					# exit showing success

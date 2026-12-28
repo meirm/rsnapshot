@@ -1,0 +1,52 @@
+#!/usr/bin/perl
+#
+# dev/code-spans -- print JSON spans of a Perl file that are not code:
+# string literals, quote-like operators, comments and POD.
+#
+# A refactoring tool that rewrites "foo(" into "Pkg::foo( $state, " over a
+# whole file also hits function names inside error messages. Masking the spans
+# this tool prints keeps the rewrite to real code.
+#
+# Usage: dev/code-spans <file>          -> [[start, end], ...] as JSON
+#
+use strict;
+use warnings;
+use lib 'lib';
+use PPI;
+use JSON::PP ();
+
+my $file = shift or die "usage: dev/code-spans <file>\n";
+
+open my $fh, '<', $file or die "cannot read $file: $!\n";
+my $source = do { local $/; <$fh> };
+close $fh;
+
+my $doc = PPI::Document->new( \$source ) or die "$file: not parseable\n";
+
+# offsets of the start of each line, so line/column pairs become byte ranges
+my @line_start = (0);
+while ( $source =~ /\n/g ) {
+	push @line_start, pos($source);
+}
+
+my @spans;
+my @tokens = $doc->tokens;
+for my $token (@tokens) {
+	next unless $token->isa('PPI::Token::Quote')
+		|| $token->isa('PPI::Token::QuoteLike')
+		|| $token->isa('PPI::Token::Comment')
+		|| $token->isa('PPI::Token::Pod');
+
+	my $line = $token->line_number;
+	my $col  = $token->column_number;
+	next unless defined $line && defined $col && $line >= 1;
+
+	my $start = $line_start[ $line - 1 ] + $col - 1;
+	my $end   = $start + length( $token->content );
+	$start = 0 if $start < 0;
+	$end   = length($source) if $end > length($source);
+	next if $end <= $start;
+	push @spans, [ $start, $end ];
+}
+
+print JSON::PP->new->canonical->encode( \@spans ), "\n";
